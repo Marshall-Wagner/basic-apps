@@ -12,8 +12,8 @@ android {
         applicationId = "dev.montb.basickeyboard"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.3"
+        versionCode = 4
+        versionName = "1.0.4"
 
         // ROG Phone 6 is arm64 only.
         ndk { abiFilters += "arm64-v8a" }

@@ -119,7 +119,9 @@ class BasicKeyboardService : InputMethodService(), KeyboardView.Listener {
         }
         topStrip = TopStripView(
             this, dark,
-            onPaste = { commit(it) },
+            // Settle any half-typed pinyin/kana/jamo first, so the paste lands after it instead
+            // of replacing it.
+            onPaste = { commitComposingRaw(); commit(it) },
             onClearAll = { ClipboardStore.clear(this); topStrip.refresh(hideChips = passwordField) },
             onOpenClipboard = { showClipboard() },
             onOpenPassword = { openPasswordManager() },
@@ -342,7 +344,7 @@ class BasicKeyboardService : InputMethodService(), KeyboardView.Listener {
                 // a time (한 -> 하 -> ㅎ) for free.
                 if (composing.isNotEmpty()) {
                     composing.deleteCharAt(composing.length - 1)
-                    updateComposing()
+                    if (composing.isEmpty()) discardComposing() else updateComposing()
                 } else if (!backspaceDecomposed()) backspace()
             }
             KeyAction.Space -> when {
@@ -394,7 +396,7 @@ class BasicKeyboardService : InputMethodService(), KeyboardView.Listener {
         // Held backspace while composing clears the whole pinyin buffer, never the field's text.
         if (composing.isNotEmpty()) {
             composing.setLength(0)
-            updateComposing()
+            discardComposing()
             return
         }
         val ic = currentInputConnection ?: return
@@ -414,7 +416,19 @@ class BasicKeyboardService : InputMethodService(), KeyboardView.Listener {
     // --- actions ---
 
     private fun commit(text: String) {
-        currentInputConnection?.commitText(text, 1)
+        val ic = currentInputConnection ?: return
+        // commitText REPLACES whatever the editor currently marks as composing. When our own
+        // buffer is empty we are not composing anything, so any composing region in the field
+        // is the APP's, not ours; settle it into plain text first so this character is added
+        // rather than written over it. Without this, an app that marked the whole message as
+        // composing (QQ is the suspect) had it replaced wholesale by the next letter typed, or
+        // by a pasted clip: the message "disappeared" with no backspace pressed.
+        //
+        // When our buffer is NOT empty the region is ours and replacing it is the point
+        // (convertKana and convertHangul commit settled text over their own region), so it is
+        // deliberately left alone.
+        if (composing.isEmpty()) ic.finishComposingText()
+        ic.commitText(text, 1)
     }
 
     // --- pinyin composing ---
@@ -529,6 +543,20 @@ class BasicKeyboardService : InputMethodService(), KeyboardView.Listener {
             else -> pending
         }
         currentInputConnection?.commitText(text, 1)
+        showClipboardStrip()
+    }
+
+    /**
+     * The buffer was emptied by a DELETE, not a commit, so take the underlined text off the
+     * screen as well. updateComposing's empty case calls finishComposingText, which by definition
+     * KEEPS the composing text as ordinary typed text: right after a commit that is a no-op, but
+     * after a backspace it left the deleted letter behind (pinyin "n", a lone jamo ㅎ), and it
+     * took a second press to remove. Only called while our own composing region is on screen.
+     */
+    private fun discardComposing() {
+        val ic = currentInputConnection
+        ic?.setComposingText("", 1)
+        ic?.finishComposingText()
         showClipboardStrip()
     }
 
@@ -699,7 +727,7 @@ class BasicKeyboardService : InputMethodService(), KeyboardView.Listener {
         topStrip.refresh(hideChips = passwordField)
         val view = ClipboardView(
             this, dark,
-            onPaste = { commit(it); setBody(keyboardView) },
+            onPaste = { commitComposingRaw(); commit(it); setBody(keyboardView) },
             onClearAll = { ClipboardStore.clear(this); topStrip.refresh(hideChips = passwordField); setBody(keyboardView) },
             onBack = { setBody(keyboardView) }
         )
