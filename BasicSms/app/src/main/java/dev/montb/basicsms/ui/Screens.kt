@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -79,6 +80,7 @@ import dev.montb.basicsms.util.Contacts
 import dev.montb.basicsms.util.Sims
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -276,6 +278,21 @@ fun ThreadScreen(
     val sims = remember { Sims.active(context) }
     val subToCarrier = remember(sims) { sims.associate { it.subId to it.carrier } }
     val messages = remember(address) { vm.thread(address) }.collectAsLazyPagingItems()
+    val listState = rememberLazyListState()
+
+    // Reload the open thread whenever the SMS store changes, so a message that arrives while
+    // you are looking at the conversation (or one you send from here) appears straight away.
+    // Before this, an open thread loaded once and never again: new messages only showed after
+    // leaving and re-entering it. Scoped to this screen, so the observer is registered only
+    // while the thread is on screen.
+    LaunchedEffect(address) {
+        vm.smsChanges().collect { messages.refresh() }
+    }
+
+    // The newest message in the thread. The list is newest-first, so it is index 0; peek()
+    // reads it without triggering a load. Keyed on its id rather than on the item count, which
+    // stops changing once a thread is longer than the first load and so missed new messages.
+    val newest: () -> Long? = { if (messages.itemCount > 0) messages.peek(0)?.id else null }
 
     // Mark this thread read + dismiss its notification not only on open (the caller's
     // address-keyed effect) but whenever a new message arrives while we're already viewing
@@ -284,10 +301,27 @@ fun ThreadScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner, address) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            snapshotFlow { messages.itemCount }
+            snapshotFlow { newest() }
+                .filterNotNull()
                 .distinctUntilChanged()
-                .collect { count -> if (count > 0) vm.markRead(address) }
+                .collect { vm.markRead(address) }
         }
+    }
+
+    // Follow a new message to the bottom, but only if you were already at the bottom: someone
+    // scrolled up reading older messages is left where they are. A list keyed by id holds the
+    // previously newest message in place, so "at the bottom" reads as index 0 or 1 here.
+    LaunchedEffect(address) {
+        var seen: Long? = null
+        snapshotFlow { newest() }
+            .filterNotNull()
+            .distinctUntilChanged()
+            .collect { id ->
+                if (seen != null && listState.firstVisibleItemIndex <= 1) {
+                    listState.animateScrollToItem(0)
+                }
+                seen = id
+            }
     }
 
     var draft by remember { mutableStateOf("") }
@@ -329,6 +363,7 @@ fun ThreadScreen(
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             // reverseLayout so newest is at the bottom; pairs with DESC query order.
             LazyColumn(
+                state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
                 reverseLayout = true,
                 verticalArrangement = Arrangement.spacedBy(6.dp)

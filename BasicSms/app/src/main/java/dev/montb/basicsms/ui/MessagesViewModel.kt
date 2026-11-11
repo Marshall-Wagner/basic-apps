@@ -28,6 +28,10 @@ class MessagesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun thread(address: String) = repo.messagesFor(address).cachedIn(viewModelScope)
 
+    /** Fires when the SMS store changes. Collect it in a screen's own scope, so the observer
+     *  behind it is registered only while that screen is showing. */
+    fun smsChanges() = repo.smsChanges()
+
     fun markRead(address: String) = viewModelScope.launch { repo.markRead(address) }
 
     fun send(address: String, body: String, subId: Int) =

@@ -7,12 +7,14 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Telephony
 import androidx.paging.PagingSource
-import androidx.paging.PagingState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withContext
 
 /**
@@ -30,16 +32,33 @@ class SmsProvider(private val context: Context) {
 
     // --- conversations list (one row per address, newest message + unread count) ---
 
-    /** Emits the conversation list, re-querying whenever the SMS provider changes. */
-    fun conversations(): Flow<List<Conversation>> = callbackFlow {
-        fun push() { trySend(queryConversations()) }
+    /**
+     * Emits whenever the system SMS store changes: a message received, sent, marked read or
+     * deleted, by this app or any other. Registered only while collected, so a screen that
+     * collects it in its own scope listens exactly as long as it is on screen.
+     *
+     * Conflated: a burst of changes (an import writing hundreds of rows) collapses into one
+     * pending signal rather than queueing a full re-query per row.
+     */
+    fun changes(): Flow<Unit> = callbackFlow {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) { push() }
+            override fun onChange(selfChange: Boolean) { trySend(Unit) }
         }
         resolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
-        push() // initial load
         awaitClose { resolver.unregisterContentObserver(observer) }
-    }.flowOn(Dispatchers.IO)
+    }.conflate()
+
+    /**
+     * Emits the conversation list, re-querying whenever the SMS provider changes.
+     *
+     * The re-query used to run inside the observer callback, which is on the MAIN thread, so
+     * every incoming message read the whole SMS table on the UI thread. It now runs on IO.
+     */
+    fun conversations(): Flow<List<Conversation>> =
+        changes()
+            .onStart { emit(Unit) }   // initial load
+            .map { queryConversations() }
+            .flowOn(Dispatchers.IO)
 
     private fun queryConversations(): List<Conversation> {
         // Walk all messages newest-first; keep the first (latest) per address and tally
@@ -79,61 +98,42 @@ class SmsProvider(private val context: Context) {
 
     // --- a single conversation thread, paged ---
 
-    fun threadPagingSource(address: String): PagingSource<Int, MessageEntity> =
-        ThreadPagingSource(context, address)
+    // internal, not public: its key type is the module-internal Cursor.
+    internal fun threadPagingSource(address: String): PagingSource<Cursor, MessageEntity> =
+        ThreadPagingSource { query -> withContext(Dispatchers.IO) { fetchThread(address, query) } }
 
-    private class ThreadPagingSource(
-        private val context: Context,
-        private val address: String
-    ) : PagingSource<Int, MessageEntity>() {
-
-        override suspend fun load(params: LoadParams<Int>): LoadResult<Int, MessageEntity> {
-            val offset = params.key ?: 0
-            val limit = params.loadSize
-            return try {
-                val rows = withContext(Dispatchers.IO) { query(offset, limit) }
-                LoadResult.Page(
-                    data = rows,
-                    prevKey = if (offset == 0) null else (offset - limit).coerceAtLeast(0),
-                    nextKey = if (rows.size < limit) null else offset + limit
+    /** Run one [ThreadQuery] against the system provider; rows come back newest-first. */
+    private fun fetchThread(address: String, query: ThreadQuery): List<MessageEntity> {
+        val out = ArrayList<MessageEntity>(query.limit)
+        resolver.query(
+            Telephony.Sms.CONTENT_URI,
+            arrayOf(Telephony.Sms._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
+                Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms.READ,
+                Telephony.Sms.SUBSCRIPTION_ID),
+            query.selection(), query.args(address), query.sortOrder()
+        )?.use { c ->
+            val idIdx = c.getColumnIndexOrThrow(Telephony.Sms._ID)
+            val bodyIdx = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
+            val dateIdx = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
+            val typeIdx = c.getColumnIndexOrThrow(Telephony.Sms.TYPE)
+            val readIdx = c.getColumnIndexOrThrow(Telephony.Sms.READ)
+            val subIdx = c.getColumnIndexOrThrow(Telephony.Sms.SUBSCRIPTION_ID)
+            while (c.moveToNext()) {
+                out += MessageEntity(
+                    id = c.getLong(idIdx),
+                    address = address,
+                    body = c.getString(bodyIdx) ?: "",
+                    timestamp = c.getLong(dateIdx),
+                    incoming = c.getInt(typeIdx) == Telephony.Sms.MESSAGE_TYPE_INBOX,
+                    read = c.getInt(readIdx) == 1,
+                    subId = c.getInt(subIdx)
                 )
-            } catch (e: Exception) {
-                LoadResult.Error(e)
             }
         }
-
-        override fun getRefreshKey(state: PagingState<Int, MessageEntity>): Int? = 0
-
-        private fun query(offset: Int, limit: Int): List<MessageEntity> {
-            val out = ArrayList<MessageEntity>(limit)
-            context.contentResolver.query(
-                Telephony.Sms.CONTENT_URI,
-                arrayOf(Telephony.Sms._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
-                    Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms.READ,
-                    Telephony.Sms.SUBSCRIPTION_ID),
-                "${Telephony.Sms.ADDRESS} = ?", arrayOf(address),
-                "${Telephony.Sms.DATE} DESC LIMIT $limit OFFSET $offset"
-            )?.use { c ->
-                val idIdx = c.getColumnIndexOrThrow(Telephony.Sms._ID)
-                val bodyIdx = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
-                val dateIdx = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
-                val typeIdx = c.getColumnIndexOrThrow(Telephony.Sms.TYPE)
-                val readIdx = c.getColumnIndexOrThrow(Telephony.Sms.READ)
-                val subIdx = c.getColumnIndexOrThrow(Telephony.Sms.SUBSCRIPTION_ID)
-                while (c.moveToNext()) {
-                    out += MessageEntity(
-                        id = c.getLong(idIdx),
-                        address = address,
-                        body = c.getString(bodyIdx) ?: "",
-                        timestamp = c.getLong(dateIdx),
-                        incoming = c.getInt(typeIdx) == Telephony.Sms.MESSAGE_TYPE_INBOX,
-                        read = c.getInt(readIdx) == 1,
-                        subId = c.getInt(subIdx)
-                    )
-                }
-            }
-            return out
-        }
+        // NEWER is read oldest-first (so LIMIT keeps the rows next to the cursor); hand it back
+        // newest-first like every other slice.
+        if (query.readsOldestFirst) out.reverse()
+        return out
     }
 
     // --- mark a conversation's incoming messages read (in the system provider) ---

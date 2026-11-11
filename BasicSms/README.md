@@ -14,7 +14,7 @@ A minimal **default SMS/MMS app** with reliable background receipt, fully offlin
 
 ## Features
 
-- **Conversation list & threads**: streamed with Paging 3, contact-name resolution, unread badges
+- **Conversation list & threads**: streamed with Paging 3, contact-name resolution, unread badges. Both update live: a message that arrives while a conversation is open appears straight away, is marked read, and the view follows it to the bottom unless you have scrolled up to read older messages
 - **Reliable background receipt**: a manifest `SMS_DELIVER` receiver that wakes even when the app was killed, with the notification posted before storage so a login code is never lost to a failed write
 - **Multi-SIM send** with a SIM picker; MMS image display
 - **Backup import**: restore from an "SMS Import / Export" `.zip`

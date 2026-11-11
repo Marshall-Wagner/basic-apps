@@ -30,6 +30,9 @@ class SmsRepository(
 
     fun conversations(): Flow<List<Conversation>> = provider.conversations()
 
+    /** A signal each time the SMS store changes, for screens that need to reload. */
+    fun smsChanges(): Flow<Unit> = provider.changes()
+
     /** Import SMS from an "SMS Import / Export" backup .zip. Still writes to Room AND the
      *  system provider via storeIncoming-style paths in the importer. */
     suspend fun importBackup(zipUri: Uri): SmsImporter.Result =
