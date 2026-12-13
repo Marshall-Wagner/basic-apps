@@ -1,5 +1,6 @@
 package dev.montb.basicclock.ui
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -18,6 +19,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -33,10 +38,13 @@ import dev.montb.basicclock.util.Zones
  * The full-screen alarm UI shown over the lock screen. The sound and vibration are produced
  * by [AlarmService]; this screen only shows the alarm and its Dismiss / Snooze buttons, which
  * stop the service.
+ *
+ * It shows whatever [AlarmService.ringing] says is ringing now, not whatever it was first opened
+ * for. So a second alarm replaces the first on screen (and Snooze snoozes the one actually
+ * ringing), and when the ringing ends any other way (auto-silence, the notification's Stop) the
+ * screen closes itself instead of keeping the display on over the lock screen indefinitely.
  */
 class RingActivity : ComponentActivity() {
-
-    private var alarm: Alarm? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,25 +60,37 @@ class RingActivity : ComponentActivity() {
             setTurnScreenOn(true)
         }
 
-        alarm = intent.getStringExtra(EXTRA_ID)?.let { AlarmStore.get(this, it) }
-        val label = intent.getStringExtra(EXTRA_LABEL)
-
         setContent {
             BasicClockTheme {
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    RingScreen(
-                        alarm = alarm,
-                        label = label,
-                        onDismiss = { stopAlarm(); finish() },
-                        onSnooze = {
-                            stopAlarm()
-                            alarm?.let { AlarmScheduler.snooze(this, it) }
-                            finish()
-                        }
-                    )
+                val ringing by AlarmService.ringing.collectAsState()
+                val now = ringing
+                LaunchedEffect(now) { if (now == null) finish() }
+                if (now != null) {
+                    val alarm = remember(now.alarmId) {
+                        now.alarmId?.let { AlarmStore.get(this@RingActivity, it) }
+                    }
+                    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        RingScreen(
+                            alarm = alarm,
+                            label = now.label,
+                            onDismiss = { stopAlarm(); finish() },
+                            onSnooze = {
+                                stopAlarm()
+                                alarm?.let { AlarmScheduler.snooze(this@RingActivity, it) }
+                                finish()
+                            }
+                        )
+                    }
                 }
             }
         }
+    }
+
+    // singleTask: a later alarm's full-screen intent arrives here rather than as a new screen.
+    // The content follows AlarmService.ringing, so only the intent itself needs updating.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 
     private fun stopAlarm() {

@@ -29,8 +29,11 @@ A minimal **clock** app (time-zone-anchored alarms, world clock, stopwatch, and 
 
 - Fires via `AlarmManager.setAlarmClock()`: exact, Doze-exempt, needs no `SCHEDULE_EXACT_ALARM` (uses `USE_EXACT_ALARM`, the alarm-app permission)
 - Next fire time is computed as an `Instant` from the target `ZonedDateTime`, which is what makes it DST- and travel-correct
-- Re-arms on boot / clock / time-zone change, and on app open (self-heal against OEM force-stops that cancel pending alarms)
-- Persists a handful of alarms as JSON in SharedPreferences, no database, near-zero idle footprint
+- Re-arms on boot / clock / time-zone change, and on app open (self-heal against OEM force-stops that cancel pending alarms). Snoozes and the timer are re-armed too: a snooze has its own alarm slot and is saved, so re-arming can never cancel it
+- **Rings after a reboot even before you unlock**: alarm data lives in device-protected storage and the alarm path is `directBootAware`, re-arming on `LOCKED_BOOT_COMPLETED`, so a phone that rebooted overnight still rings at 07:00
+- **Never moves a missed alarm to tomorrow**: an alarm (or snooze, or timer) whose time went by while the phone was off is reported in a "Missed alarm" notification; a one-off is switched off rather than ringing a day late
+- **Always makes a sound**: if the chosen ringtone can't be played (deleted, unreadable, or not yet readable before the first unlock), it falls back to the system alarm sound and then to a tone built into the app (`tools/make_fallback_tone.py`). Two alarms at once replace each other rather than leaving one ringing with no way to stop it, and the ring screen closes itself when ringing ends
+- Persists a handful of alarms as JSON in SharedPreferences, no database, near-zero idle footprint. One damaged entry is skipped and kept, never allowed to empty the whole list
 - The timer reuses the alarm's exact-schedule + foreground-ring path, so it fires reliably in the background with no extra permissions; the stopwatch derives elapsed time from `elapsedRealtime()` marks (not a ticker), so it stays accurate regardless of UI redraws
 
 ## Requirements

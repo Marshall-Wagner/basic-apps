@@ -3,12 +3,13 @@ package dev.montb.basicclock.data
 import android.content.Context
 
 /**
- * Persists the single countdown timer's state in private SharedPreferences, so a running (or
- * paused) countdown survives leaving the app. The completion itself is driven by AlarmManager
- * + TimerReceiver, not this store, this only holds enough to redraw the countdown.
+ * Persists the single countdown timer's state in SharedPreferences (device-protected, see
+ * [Storage], so a reboot can re-arm it before the first unlock), so a running (or paused)
+ * countdown survives leaving the app. The completion itself is driven by AlarmManager +
+ * TimerReceiver; this holds enough to redraw the countdown and to re-arm it.
  */
 object TimerStore {
-    private const val FILE = "timer"
+    internal const val FILE = "timer"
     private const val RUNNING = "running"
     private const val END_AT = "endAt"            // wall-clock ms the timer fires (while running)
     private const val PAUSED = "pausedRemaining"  // ms left (while paused)
@@ -22,7 +23,7 @@ object TimerStore {
         val lastDuration: Long
     )
 
-    private fun prefs(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    private fun prefs(c: Context) = Storage.prefs(c, FILE)
 
     fun read(c: Context): State = prefs(c).run {
         State(

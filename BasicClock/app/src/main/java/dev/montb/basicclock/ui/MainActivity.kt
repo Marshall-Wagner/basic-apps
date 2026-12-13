@@ -72,12 +72,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.core.app.NotificationManagerCompat
+import dev.montb.basicclock.BasicClockApp
 import dev.montb.basicclock.alarm.AlarmScheduler
+import dev.montb.basicclock.alarm.TimerScheduler
 import dev.montb.basicclock.data.Alarm
 import dev.montb.basicclock.data.AlarmList
 import dev.montb.basicclock.data.AlarmStore
@@ -123,20 +126,32 @@ private fun ClockApp() {
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
             permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        // Self-heal: re-arm every alarm on open, in case the ROM force-stopped us and Android
-        // cancelled our pending alarms (otherwise they'd only return on reboot via BootReceiver).
-        withContext(Dispatchers.IO) { AlarmScheduler.rescheduleAll(context) }
+        // Self-heal: re-arm every alarm, snooze and the timer on open, in case the ROM
+        // force-stopped us and Android cancelled them (otherwise they'd only return on reboot).
+        withContext(Dispatchers.IO) {
+            AlarmScheduler.rescheduleAll(context)
+            TimerScheduler.rearm(context)
+        }
+        reload()   // a missed one-off was just switched off
     }
 
     // Full-screen-intent access (Android 14+). Without it the alarm shows only as a heads-up
     // notification instead of taking over the screen. Re-checked on resume so the banner
     // clears once the user grants it.
     var fsiAllowed by remember { mutableStateOf(fullScreenIntentAllowed(context)) }
+    // Notifications off (or the alarm channel off) is worse: the ringing alarm's Stop button and
+    // its alarm screen both come through a notification, so the sound would play with no way to
+    // stop it but waiting out the auto-silence.
+    var notificationsOn by remember { mutableStateOf(alarmNotificationsAllowed(context)) }
+    // Android 12 lets the user switch "Alarms & reminders" off for the app: then nothing rings.
+    var exactAlarmsOn by remember { mutableStateOf(exactAlarmsAllowed(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_RESUME) {
                 fsiAllowed = fullScreenIntentAllowed(context)
+                notificationsOn = alarmNotificationsAllowed(context)
+                exactAlarmsOn = exactAlarmsAllowed(context)
                 // Re-sync the alarm rows with the store: a one-shot alarm that rang while we
                 // were away flipped itself off in the background (AlarmReceiver), so its toggle
                 // must now read off instead of staying stuck on.
@@ -194,7 +209,28 @@ private fun ClockApp() {
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (tab) {
                 0 -> {
-                    if (!fsiAllowed) FullScreenIntentBanner(onClick = { openFullScreenSettings(context) })
+                    if (!notificationsOn) {
+                        WarningBanner(
+                            "Notifications are off",
+                            "An alarm would still sound, but its Stop button and alarm screen can't " +
+                                "appear, so it can only be silenced by waiting 10 minutes. Tap to turn " +
+                                "notifications on.",
+                            onClick = { openNotificationSettings(context) }
+                        )
+                    } else if (!exactAlarmsOn) {
+                        WarningBanner(
+                            "Alarms can't ring",
+                            "The \"Alarms & reminders\" permission is off, so Android won't let any " +
+                                "alarm ring at its time. Tap to allow it.",
+                            onClick = { openExactAlarmSettings(context) }
+                        )
+                    } else if (!fsiAllowed) {
+                        WarningBanner(
+                            "Full-screen alarms are off",
+                            "Alarms will only show as a notification instead of taking over the screen. Tap to enable.",
+                            onClick = { openFullScreenSettings(context) }
+                        )
+                    }
                     if (alarms.isEmpty()) {
                         Column(
                             modifier = Modifier.fillMaxSize(),
@@ -260,6 +296,9 @@ private fun ClockApp() {
             onDismiss = { showEditor = false },
             onSave = { saved ->
                 AlarmStore.upsert(context, saved)
+                // An edited alarm starts afresh: a snooze taken from its old settings would
+                // otherwise still ring at the old time.
+                AlarmScheduler.cancelSnooze(context, saved)
                 if (saved.enabled) AlarmScheduler.schedule(context, saved)
                 else AlarmScheduler.cancel(context, saved)
                 reload()
@@ -630,20 +669,54 @@ private fun openFullScreenSettings(context: Context) {
     }
 }
 
+/** Notifications allowed for the app AND its alarm channel (a channel can be off on its own). */
+private fun alarmNotificationsAllowed(context: Context): Boolean {
+    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+    val channel = context.getSystemService(NotificationManager::class.java)
+        ?.getNotificationChannel(BasicClockApp.CHANNEL_ALARM) ?: return true
+    return channel.importance != NotificationManager.IMPORTANCE_NONE
+}
+
+/** Exact alarms permitted. Below Android 12 they always are; from 13 USE_EXACT_ALARM grants them
+ *  for good; on 12 the user can switch "Alarms & reminders" off for the app. */
+private fun exactAlarmsAllowed(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    return context.getSystemService(android.app.AlarmManager::class.java)?.canScheduleExactAlarms() ?: true
+}
+
+private fun openExactAlarmSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
+            )
+        }
+    }
+}
+
+private fun openNotificationSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        )
+    }
+}
+
 @Composable
-private fun FullScreenIntentBanner(onClick: () -> Unit) {
+private fun WarningBanner(title: String, text: String, onClick: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
         modifier = Modifier.fillMaxWidth().padding(12.dp).clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                "Full-screen alarms are off",
+                title,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
             Text(
-                "Alarms will only show as a notification instead of taking over the screen. Tap to enable.",
+                text,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )

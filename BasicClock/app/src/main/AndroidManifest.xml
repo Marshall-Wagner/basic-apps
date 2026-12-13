@@ -39,10 +39,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Everything an alarm needs in order to ring is directBootAware: after a reboot it
+             all runs before the phone's first unlock, reading the alarms from device-protected
+             storage. Otherwise a phone that rebooted overnight stayed silent until unlocked. -->
+
         <!-- The full-screen ringing screen. Shows over the lock screen and wakes the
              display; the alarm notification's full-screen intent launches it. -->
         <activity
             android:name=".ui.RingActivity"
+            android:directBootAware="true"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
@@ -53,26 +58,33 @@
         <!-- Rings (sound + vibration) and shows the alarm notification while active. -->
         <service
             android:name=".alarm.AlarmService"
+            android:directBootAware="true"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- Fires when an alarm's instant is reached (private to us). -->
+        <!-- Fires when an alarm's instant (or a snooze) is reached (private to us). -->
         <receiver
             android:name=".alarm.AlarmReceiver"
+            android:directBootAware="true"
             android:exported="false" />
 
         <!-- Fires when a countdown timer reaches zero (private to us). -->
         <receiver
             android:name=".alarm.TimerReceiver"
+            android:directBootAware="true"
             android:exported="false" />
 
         <!-- Re-arm alarms after reboot / clock / time-zone changes (AlarmManager loses
-             them on reboot; a device time-zone change can shift the next instant). -->
+             them on reboot; a device time-zone change can shift the next instant).
+             LOCKED_BOOT_COMPLETED is the reboot before the first unlock. -->
         <receiver
             android:name=".alarm.BootReceiver"
+            android:directBootAware="true"
             android:exported="true">
             <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>

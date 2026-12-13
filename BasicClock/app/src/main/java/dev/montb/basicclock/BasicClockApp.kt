@@ -4,11 +4,14 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import dev.montb.basicclock.data.Storage
 
-/** Application singleton, just creates the high-importance alarm notification channel. */
+/** Application singleton: creates the notification channels, and moves the alarm data into
+ *  device-protected storage once the phone is unlocked (see [Storage]). */
 class BasicClockApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        Storage.migrate(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(
@@ -26,9 +29,19 @@ class BasicClockApp : Application() {
                 enableVibration(false)
             }
         )
+        nm.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_MISSED,
+                getString(R.string.channel_missed_name),
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = getString(R.string.channel_missed_desc)
+            }
+        )
     }
 
     companion object {
         const val CHANNEL_ALARM = "alarm"
+        const val CHANNEL_MISSED = "missed"
     }
 }

@@ -5,14 +5,20 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * Woken by AlarmManager when the countdown reaches zero. Rings via the shared [AlarmService]
- * (labelled "Timer") and clears the stored running state so the UI returns to idle.
+ * Woken by AlarmManager when the countdown reaches zero. Clears the stored running state first,
+ * so the countdown can never be left stuck, then rings via the shared [AlarmService] (labelled
+ * "Timer").
  */
 class TimerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_FIRE) return
-        AlarmService.startTimer(context, "Timer")
         TimerScheduler.onFired(context)
+        try {
+            AlarmService.startTimer(context, "Timer")
+        } catch (_: Exception) {
+            // A ROM refusing the foreground start: say so rather than end in silence.
+            AlarmNotifier.missedTimer(context)
+        }
     }
 
     companion object {
