@@ -56,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -63,10 +64,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import dev.montb.basicsms.data.MessageEntity
+import dev.montb.basicsms.data.SendStatus
 import dev.montb.basicsms.util.Clip
 import dev.montb.basicsms.util.ContactNames
 import dev.montb.basicsms.util.Contacts
@@ -90,7 +93,10 @@ fun ConversationListScreen(
     onOpen: (String) -> Unit,
     onNew: () -> Unit
 ) {
-    val conversations by vm.conversations.collectAsState()
+    // Lifecycle-aware: collection stops when the app leaves the screen, and 5 s later the
+    // ViewModel's WhileSubscribed drops the SMS-store observer, so texts arriving while the app
+    // sits in Recents don't each re-read the whole SMS history. Coming back re-queries once.
+    val conversations by vm.conversations.collectAsStateWithLifecycle()
     val importState by vm.importState.collectAsState()
 
     // Pick the backup .zip from storage (no storage permission needed: SAF/document picker).
@@ -252,6 +258,7 @@ private fun ImportStatusDialog(
                 Text(
                     "Imported ${state.result.imported} messages.\n" +
                         "Skipped ${state.result.skipped} duplicates.\n" +
+                        (if (state.result.mms > 0) "${state.result.mms} picture messages (MMS) weren't imported.\n" else "") +
                         (if (state.result.errors > 0) "Couldn't read ${state.result.errors} lines." else "")
                 )
             },
@@ -280,13 +287,20 @@ fun ThreadScreen(
     val messages = remember(address) { vm.thread(address) }.collectAsLazyPagingItems()
     val listState = rememberLazyListState()
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     // Reload the open thread whenever the SMS store changes, so a message that arrives while
     // you are looking at the conversation (or one you send from here) appears straight away.
-    // Before this, an open thread loaded once and never again: new messages only showed after
-    // leaving and re-entering it. Scoped to this screen, so the observer is registered only
-    // while the thread is on screen.
-    LaunchedEffect(address) {
-        vm.smsChanges().collect { messages.refresh() }
+    // Only while the app is on screen (STARTED): in the background the observer is
+    // unregistered and an incoming text costs nothing here. Coming back reloads once to catch
+    // up on whatever arrived meanwhile, then resumes listening.
+    LaunchedEffect(lifecycleOwner, address) {
+        var catchUp = false
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (catchUp) messages.refresh()
+            catchUp = true
+            vm.smsChanges().collect { messages.refresh() }
+        }
     }
 
     // The newest message in the thread. The list is newest-first, so it is index 0; peek()
@@ -298,7 +312,6 @@ fun ThreadScreen(
     // address-keyed effect) but whenever a new message arrives while we're already viewing
     // it. Gated to RESUMED so a message that lands while the app is backgrounded keeps its
     // notification until the user actually returns to the thread.
-    val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner, address) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow { newest() }
@@ -324,7 +337,8 @@ fun ThreadScreen(
             }
     }
 
-    var draft by remember { mutableStateOf("") }
+    // Saveable: a half-typed reply survives a rotation or a dark-mode switch.
+    var draft by rememberSaveable(address) { mutableStateOf("") }
     var selectedSub by remember(sims) { mutableStateOf(sims.firstOrNull()?.subId ?: -1) }
 
     // Bump after returning from the Contacts app so the name re-resolves (drops the
@@ -373,7 +387,7 @@ fun ThreadScreen(
                     key = messages.itemKey { it.id }
                 ) { index ->
                     val msg = messages[index] ?: return@items
-                    MessageBubble(msg, subToCarrier)
+                    MessageBubble(msg, subToCarrier, onRetry = { vm.retry(msg) })
                     // List is DESC + reverseLayout, so the visually-PREVIOUS (older)
                     // message is at index+1. When it's a different day, show a date
                     // divider here, it renders just above the start of a new day.
@@ -444,7 +458,7 @@ private fun rememberContactName(address: String, refreshKey: Any = Unit): String
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(message: MessageEntity, subToCarrier: Map<Int, String>) {
+private fun MessageBubble(message: MessageEntity, subToCarrier: Map<Int, String>, onRetry: () -> Unit) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     val mine = !message.incoming
@@ -506,17 +520,22 @@ private fun MessageBubble(message: MessageEntity, subToCarrier: Map<Int, String>
                 )
             }
         }
-        // Footer under each bubble: time (always) + "via carrier" (dual-SIM only).
+        // Footer under each bubble: time (always) + "via carrier" (dual-SIM only), and for an
+        // outgoing message that hasn't gone yet, whether it is still sending or failed.
+        val failed = mine && message.status == SendStatus.FAILED
         val footer = buildString {
             append(formatTime(message.timestamp))
             if (carrier != null) append("  ·  via $carrier")
+            if (mine && message.status == SendStatus.SENDING) append("  ·  Sending…")
+            if (failed) append("  ·  Not sent. Tap to retry")
         }
         Text(
             footer,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
                 .align(if (mine) Alignment.End else Alignment.Start)
+                .then(if (failed) Modifier.clickable(onClick = onRetry) else Modifier)
                 .padding(horizontal = 4.dp, vertical = 1.dp)
         )
     }

@@ -27,8 +27,17 @@ class HeadlessSmsSendService : Service() {
                 ?.split(";", ",")?.firstOrNull()?.trim()
             if (!message.isNullOrEmpty() && !recipient.isNullOrEmpty()) {
                 val app = applicationContext as BasicSmsApp
-                // Quick-reply (e.g. reject-call-with-text): send on the default SIM.
-                scope.launch { app.repository.sendMessage(recipient, message, subId = -1) }
+                // Quick-reply (e.g. reject-call-with-text): send on the default SIM. Stop only
+                // once it is handed to the radio: stopping first left the send running in a
+                // service Android was free to kill.
+                scope.launch {
+                    try {
+                        app.repository.sendMessage(recipient, message, subId = -1)
+                    } finally {
+                        stopSelf(startId)
+                    }
+                }
+                return START_NOT_STICKY
             }
         }
         stopSelf(startId)

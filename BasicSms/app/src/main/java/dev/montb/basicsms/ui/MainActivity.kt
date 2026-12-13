@@ -1,6 +1,7 @@
 package dev.montb.basicsms.ui
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -24,11 +25,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.style.TextAlign
@@ -38,9 +41,15 @@ import dev.montb.basicsms.util.DefaultAppHelper
 
 class MainActivity : ComponentActivity() {
 
+    // A conversation to open, from a notification tap. singleTop delivers a tap made while the
+    // app is already open to onNewIntent, which used to be ignored, so the app stayed on the
+    // list. Both paths now land here and AppRoot navigates once.
+    private val openRequest = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val initialAddress = intent?.getStringExtra(EXTRA_ADDRESS)
+        // Only on a fresh start: after a rotation the saved screen is restored instead.
+        if (savedInstanceState == null) openRequest.value = intent?.getStringExtra(EXTRA_ADDRESS)
         setContent {
             BasicSmsTheme {
                 Surface(
@@ -48,16 +57,40 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     val vm: MessagesViewModel = viewModel()
-                    AppRoot(vm, initialAddress)
+                    AppRoot(vm, openRequest.value, onOpened = { openRequest.value = null })
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(EXTRA_ADDRESS)?.let { openRequest.value = it }
     }
 
     companion object {
         const val EXTRA_ADDRESS = "address"
     }
 }
+
+/** Saves [Nav] as a short string, so it survives the activity being recreated. */
+private val NavSaver = Saver<Nav, String>(
+    save = {
+        when (it) {
+            Nav.List -> "list"
+            Nav.New -> "new"
+            is Nav.Thread -> "thread:" + it.address
+        }
+    },
+    restore = { s ->
+        when {
+            s == "new" -> Nav.New
+            s.startsWith("thread:") -> Nav.Thread(s.removePrefix("thread:"))
+            else -> Nav.List
+        }
+    }
+)
 
 private sealed interface Nav {
     data object List : Nav
@@ -66,7 +99,7 @@ private sealed interface Nav {
 }
 
 @Composable
-private fun AppRoot(vm: MessagesViewModel, initialAddress: String?) {
+private fun AppRoot(vm: MessagesViewModel, openAddress: String?, onOpened: () -> Unit) {
     val context = LocalContext.current
     var isDefault by remember { mutableStateOf(DefaultAppHelper.isDefaultSmsApp(context)) }
     var hasDrift by remember { mutableStateOf(DefaultAppHelper.hasDefaultSmsDrift(context)) }
@@ -124,8 +157,14 @@ private fun AppRoot(vm: MessagesViewModel, initialAddress: String?) {
     }
     LaunchedEffect(Unit) { permLauncher.launch(requiredPermissions()) }
 
-    var nav: Nav by remember {
-        mutableStateOf(initialAddress?.let { Nav.Thread(it) } ?: Nav.List)
+    // Saveable, so a rotation or a dark-mode switch keeps the open conversation instead of
+    // dropping back to the list.
+    var nav: Nav by rememberSaveable(stateSaver = NavSaver) { mutableStateOf<Nav>(Nav.List) }
+    LaunchedEffect(openAddress) {
+        if (openAddress != null) {
+            nav = Nav.Thread(openAddress)
+            onOpened()
+        }
     }
 
     // System back button / gesture mirrors the top-left arrow: from a Thread/New screen

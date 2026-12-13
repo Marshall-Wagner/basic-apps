@@ -1,10 +1,15 @@
 package dev.montb.basicsms.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.provider.Telephony
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.zip.ZipInputStream
 
 /**
@@ -20,60 +25,73 @@ import java.util.zip.ZipInputStream
  *                  "__parts__": [ { ct, text, _data, ... }, ... ] }
  *  - a "data/" folder with attachment files referenced by each part's "_data".
  *
- * Because we can't seek backwards in a ZipInputStream, we do TWO passes:
- *  pass 1, extract every "data/..." attachment file into the app's files dir,
- *  pass 2, parse the NDJSON, resolving image parts to the extracted files.
- *
- * Insertion is de-duplicated and batched off the main thread.
+ * SMS rows go into the system SMS store, de-duplicated and batched off the main thread.
+ * The MMS parsing below is kept (and unit-tested) for when MMS import is added.
  */
 object SmsImporter {
 
-    data class Result(val imported: Int, val skipped: Int, val errors: Int)
+    /** [mms]: picture messages found in the backup and not imported (see [importFromZip]). */
+    data class Result(val imported: Int, val skipped: Int, val errors: Int, val mms: Int = 0)
 
     private const val BATCH = 300
-    private const val ATTACH_DIR = "mms"
 
-    suspend fun importFromZip(context: Context, zipUri: Uri, dao: MessageDao): Result {
-        // ---- Pass 1: extract attachments -> map original zip path -> local File ----
-        val attachments = extractAttachments(context, zipUri)
+    /** Identifies a message for de-duplication: same number, same moment, same text. */
+    private data class Key(val address: String, val date: Long, val bodyHash: Int)
 
-        // ---- Pass 2: parse NDJSON (SMS + MMS) ----
+    /**
+     * Import the SMS in a backup into the SYSTEM SMS store, which is what the app shows.
+     *
+     * It used to write into the app's own Room database, which the screens stopped reading when
+     * they moved to the system store, so an import reported "Imported 5000 messages" and none of
+     * them ever appeared. Duplicates are checked against the system store and against earlier
+     * lines of the same file.
+     *
+     * Picture messages (MMS) are counted and reported, not imported: storing an MMS means
+     * rebuilding its parts in the system MMS store, and the thread view shows SMS only, so they
+     * would be stored without ever being visible.
+     */
+    suspend fun importFromZip(context: Context, zipUri: Uri): Result = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val seen = existingKeys(context)
         var imported = 0
         var skipped = 0
         var errors = 0
-        val batch = ArrayList<MessageEntity>(BATCH)
+        var mms = 0
+        val batch = ArrayList<ContentValues>(BATCH)
 
-        suspend fun flush() {
-            if (batch.isNotEmpty()) {
-                dao.insertAll(batch)
-                imported += batch.size
-                batch.clear()
-            }
+        fun flush() {
+            if (batch.isEmpty()) return
+            imported += resolver.bulkInsert(Telephony.Sms.CONTENT_URI, batch.toTypedArray())
+            batch.clear()
         }
 
-        context.contentResolver.openInputStream(zipUri)?.use { raw ->
+        val stream = resolver.openInputStream(zipUri) ?: throw IOException("Couldn't open the backup file")
+        stream.use { raw ->
             ZipInputStream(raw).use { zip ->
                 var entry = zip.nextEntry
                 while (entry != null) {
-                    val lower = entry.name.lowercase()
-                    if (!entry.isDirectory && lower.endsWith(".ndjson")) {
+                    if (!entry.isDirectory && entry.name.lowercase().endsWith(".ndjson")) {
                         val reader = zip.bufferedReader(Charsets.UTF_8)
                         var line = reader.readLine()
                         while (line != null) {
                             val text = line.trim()
                             if (text.isNotEmpty()) {
-                                val entity = runCatching { parseLine(text, attachments) }.getOrNull()
-                                if (entity == null) {
-                                    // Blank/garbage line, or a non-message object, count
-                                    // only genuine parse failures as errors (best-effort).
-                                    if (looksLikeMessage(text)) errors++
-                                } else if (dao.countMatching(entity.address, entity.timestamp, entity.body) > 0
-                                    && entity.attachmentPath == null
-                                ) {
-                                    skipped++
-                                } else {
-                                    batch += entity
-                                    if (batch.size >= BATCH) flush()
+                                val o = runCatching { JSONObject(text) }.getOrNull()
+                                when {
+                                    o == null -> if (looksLikeMessage(text)) errors++
+                                    isMms(o) -> mms++
+                                    else -> {
+                                        val e = runCatching { parseSms(o) }.getOrNull()
+                                        if (e == null) {
+                                            // Count only genuine parse failures (best-effort).
+                                            if (looksLikeMessage(text)) errors++
+                                        } else if (!seen.add(Key(e.address, e.timestamp, e.body.hashCode()))) {
+                                            skipped++
+                                        } else {
+                                            batch += valuesOf(e)
+                                            if (batch.size >= BATCH) flush()
+                                        }
+                                    }
                                 }
                             }
                             line = reader.readLine()
@@ -85,37 +103,41 @@ object SmsImporter {
             }
         }
         flush()
-        return Result(imported, skipped, errors)
+        Result(imported, skipped, errors, mms)
     }
 
-    /** Pass 1: copy each "data/..." zip entry into <files>/mms/, keyed by the entry name. */
-    private fun extractAttachments(context: Context, zipUri: Uri): Map<String, File> {
-        val out = HashMap<String, File>()
-        val dir = File(context.filesDir, ATTACH_DIR).apply { mkdirs() }
-        context.contentResolver.openInputStream(zipUri)?.use { raw ->
-            ZipInputStream(raw).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    val name = entry.name
-                    val lower = name.lowercase()
-                    val isAttachment = !entry.isDirectory &&
-                        (lower.contains("data/") || lower.contains("attachments/")) &&
-                        !lower.endsWith(".ndjson") && !lower.endsWith(".json")
-                    if (isAttachment) {
-                        val safe = name.substringAfterLast('/').ifBlank { "att_${out.size}" }
-                        val dest = File(dir, "${out.size}_$safe")
-                        dest.outputStream().use { o -> zip.copyTo(o) }
-                        // Key by both full path and bare filename so "_data" can match either.
-                        out[name] = dest
-                        out[name.substringAfterLast('/')] = dest
-                    }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
-                }
+    /** Every SMS already in the system store, as de-duplication keys. */
+    private fun existingKeys(context: Context): HashSet<Key> {
+        val out = HashSet<Key>()
+        context.contentResolver.query(
+            Telephony.Sms.CONTENT_URI,
+            arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.DATE, Telephony.Sms.BODY),
+            null, null, null
+        )?.use { c ->
+            val a = c.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+            val d = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
+            val b = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
+            while (c.moveToNext()) {
+                out += Key(c.getString(a) ?: "", c.getLong(d), (c.getString(b) ?: "").hashCode())
             }
         }
         return out
     }
+
+    private fun valuesOf(e: MessageEntity) = ContentValues().apply {
+        put(Telephony.Sms.ADDRESS, e.address)
+        put(Telephony.Sms.BODY, e.body)
+        put(Telephony.Sms.DATE, e.timestamp)
+        put(Telephony.Sms.TYPE, if (e.incoming) Telephony.Sms.MESSAGE_TYPE_INBOX else Telephony.Sms.MESSAGE_TYPE_SENT)
+        put(Telephony.Sms.READ, if (e.read) 1 else 0)
+        // Old messages: never counted as new by any app.
+        put(Telephony.Sms.SEEN, 1)
+        if (e.subId >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, e.subId)
+    }
+
+    /** An MMS row (parts or a message box), as opposed to a plain SMS. */
+    internal fun isMms(o: JSONObject): Boolean =
+        o.has("__parts__") || o.has("parts") || o.has("msg_box")
 
     // internal (not private) so unit tests can exercise the NDJSON parsing directly.
     internal fun looksLikeMessage(line: String): Boolean =
@@ -127,7 +149,7 @@ object SmsImporter {
     internal fun parseLine(line: String, attachments: Map<String, File>): MessageEntity? {
         val o = JSONObject(line)
         val parts = o.optJSONArray("__parts__") ?: o.optJSONArray("parts")
-        return if (parts != null || o.has("msg_box")) {
+        return if (isMms(o)) {
             parseMms(o, parts, attachments)
         } else {
             parseSms(o)

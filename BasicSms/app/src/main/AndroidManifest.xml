@@ -71,6 +71,12 @@
             </intent-filter>
         </receiver>
 
+        <!-- The radio's result for each message we send: turns "Sending" into sent or failed.
+             Private: only our own PendingIntent reaches it. -->
+        <receiver
+            android:name=".receiver.SmsSentReceiver"
+            android:exported="false" />
+
         <!-- (3 of 4) Incoming MMS (WAP push) for the default SMS app. -->
         <receiver
             android:name=".receiver.MmsDeliverReceiver"

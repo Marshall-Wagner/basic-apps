@@ -32,7 +32,9 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val address = messages[0].displayOriginatingAddress ?: "Unknown"
         // Long texts arrive as multiple parts; concatenate the bodies.
         val body = messages.joinToString("") { it.displayMessageBody ?: "" }
-        val timestamp = messages[0].timestampMillis
+        // When the network says it was sent; stored as DATE_SENT. The message itself is dated
+        // by the phone's clock on arrival (see SmsRepository.storeIncoming).
+        val sentAt = messages[0].timestampMillis
         // Which SIM received this. The de-facto extra key across OEMs is "subscription".
         val subId = intent.getIntExtra("subscription", -1)
 
@@ -47,7 +49,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 // notification was skipped and the user missed the code, the reported bug.
                 Notifier.showIncoming(context, address, body)
                 try {
-                    app.repository.storeIncoming(address, body, timestamp, subId)
+                    app.repository.storeIncoming(address, body, sentAt, subId)
                 } catch (e: Exception) {
                     // Keep the (already-shown) notification even if persisting fails.
                     Log.e("BasicSms", "storeIncoming failed; notification was still posted", e)
