@@ -1,6 +1,7 @@
 package dev.montb.basiccalendar.ui
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -74,13 +75,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.core.app.NotificationManagerCompat
+import dev.montb.basiccalendar.BasicCalendarApp
 import dev.montb.basiccalendar.alarm.EventScheduler
 import dev.montb.basiccalendar.data.CalendarEvent
 import dev.montb.basiccalendar.data.EventList
@@ -129,18 +132,25 @@ private fun CalendarApp() {
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
             permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        // Self-heal: re-arm every event on open, in case the ROM force-stopped us and Android
-        // dropped our pending alarms (they'd otherwise only return on reboot via BootReceiver).
+        // Self-heal: re-arm every reminder and snooze on open, in case the ROM force-stopped us
+        // and Android dropped our pending alarms (they'd otherwise only return on reboot).
         withContext(Dispatchers.IO) { EventScheduler.rescheduleAll(context) }
+        reload()
     }
 
-    // Full-screen-intent access (Android 14+); reload the event list on resume so an event
-    // that fired and switched itself off shows its toggle off when you come back.
+    // What can stop a reminder ringing, or ringing usefully, re-checked on resume so a banner
+    // clears once the user fixes it. Worst first: with notifications off the ringing reminder has
+    // no Stop button or ring screen; with exact alarms refused (Android 12 lets the user revoke
+    // them) nothing rings at all; without full-screen access it shows only as a notification.
+    var notificationsOn by remember { mutableStateOf(alarmNotificationsAllowed(context)) }
+    var exactAlarmsOn by remember { mutableStateOf(exactAlarmsAllowed(context)) }
     var fsiAllowed by remember { mutableStateOf(fullScreenIntentAllowed(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_RESUME) {
+                notificationsOn = alarmNotificationsAllowed(context)
+                exactAlarmsOn = exactAlarmsAllowed(context)
                 fsiAllowed = fullScreenIntentAllowed(context)
                 reload()
             }
@@ -158,7 +168,25 @@ private fun CalendarApp() {
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (!fsiAllowed) FullScreenIntentBanner(onClick = { openFullScreenSettings(context) })
+            when {
+                !notificationsOn -> WarningBanner(
+                    "Notifications are off",
+                    "A reminder would still sound, but its Stop button and ring screen can't appear, " +
+                        "so it can only be silenced by waiting 10 minutes. Tap to turn notifications on.",
+                    onClick = { openNotificationSettings(context) }
+                )
+                !exactAlarmsOn -> WarningBanner(
+                    "Reminders can't ring",
+                    "The \"Alarms & reminders\" permission is off, so Android won't let any reminder " +
+                        "ring at its time. Tap to allow it.",
+                    onClick = { openExactAlarmSettings(context) }
+                )
+                !fsiAllowed -> WarningBanner(
+                    "Full-screen alarms are off",
+                    "Events will only show as a notification instead of taking over the screen. Tap to enable.",
+                    onClick = { openFullScreenSettings(context) }
+                )
+            }
             if (events.isNotEmpty()) NextEventSummary(events)
 
             MonthHeader(
@@ -170,7 +198,9 @@ private fun CalendarApp() {
             MonthGrid(
                 month = month,
                 selected = selected,
-                hasEvent = { date -> events.any { it.enabled && EventList.occursOn(it, date) } },
+                // Every event gets its dot: the switch says whether its reminder rings, not
+                // whether the event is on that day.
+                hasEvent = { date -> events.any { EventList.occursOn(it, date) } },
                 onPick = { date -> selected = if (selected == date) null else date }
             )
             HorizontalDivider()
@@ -181,7 +211,9 @@ private fun CalendarApp() {
                 onToggle = { ev, on ->
                     val updated = ev.copy(enabled = on)
                     EventStore.upsert(context, updated)
-                    if (on) EventScheduler.schedule(context, updated) else EventScheduler.cancel(context, updated)
+                    // Just switched on: if its reminder time has passed, ring at its start.
+                    if (on) EventScheduler.schedule(context, updated, catchUp = true)
+                    else EventScheduler.cancel(context, updated)
                     reload()
                 },
                 onClick = { ev -> editing = ev; showEditor = true },
@@ -201,7 +233,11 @@ private fun CalendarApp() {
             onDismiss = { showEditor = false },
             onSave = { saved ->
                 EventStore.upsert(context, saved)
-                if (saved.enabled) EventScheduler.schedule(context, saved) else EventScheduler.cancel(context, saved)
+                // An edited event starts afresh: a snooze taken from its old settings would
+                // otherwise still ring. A reminder time already passed rings at the start instead.
+                EventScheduler.cancelSnooze(context, saved)
+                if (saved.enabled) EventScheduler.schedule(context, saved, catchUp = true)
+                else EventScheduler.cancel(context, saved)
                 reload()
                 showEditor = false
             }
@@ -805,20 +841,54 @@ private fun openFullScreenSettings(context: Context) {
     }
 }
 
+/** Notifications allowed for the app AND its reminder channel (a channel can be off on its own). */
+private fun alarmNotificationsAllowed(context: Context): Boolean {
+    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+    val channel = context.getSystemService(NotificationManager::class.java)
+        ?.getNotificationChannel(BasicCalendarApp.CHANNEL_ALARM) ?: return true
+    return channel.importance != NotificationManager.IMPORTANCE_NONE
+}
+
+private fun openNotificationSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        )
+    }
+}
+
+/** Exact alarms permitted. Below Android 12 they always are; from 13 USE_EXACT_ALARM grants them
+ *  for good; on 12 the user can switch "Alarms & reminders" off for the app. */
+private fun exactAlarmsAllowed(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    return context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() ?: true
+}
+
+private fun openExactAlarmSettings(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
+            )
+        }
+    }
+}
+
 @Composable
-private fun FullScreenIntentBanner(onClick: () -> Unit) {
+private fun WarningBanner(title: String, text: String, onClick: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
         modifier = Modifier.fillMaxWidth().padding(12.dp).clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                "Full-screen alarms are off",
+                title,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
             Text(
-                "Events will only show as a notification instead of taking over the screen. Tap to enable.",
+                text,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )

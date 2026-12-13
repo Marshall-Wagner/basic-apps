@@ -39,10 +39,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Everything a reminder needs in order to ring is directBootAware: after a reboot it
+             all runs before the phone's first unlock, reading the events from device-protected
+             storage. Otherwise a phone that rebooted overnight stayed silent until unlocked. -->
+
         <!-- The full-screen ringing screen. Shows over the lock screen and wakes the
              display; the event notification's full-screen intent launches it. -->
         <activity
             android:name=".ui.RingActivity"
+            android:directBootAware="true"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
@@ -53,23 +58,30 @@
         <!-- Rings (sound + vibration) and shows the event notification while active. -->
         <service
             android:name=".alarm.AlarmService"
+            android:directBootAware="true"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <!-- Fires when an event's instant is reached (private to us). -->
+        <!-- Fires when an event's reminder (or a snooze) is reached (private to us). -->
         <receiver
             android:name=".alarm.EventReceiver"
+            android:directBootAware="true"
             android:exported="false" />
 
         <!-- Re-arm events after reboot / clock / time-zone changes (AlarmManager loses
-             them on reboot; a device time-zone change can shift the next instant). -->
+             them on reboot; a device time-zone change can shift the next instant), and when
+             exact alarms are allowed again (Android 12 lets the user revoke them).
+             LOCKED_BOOT_COMPLETED is the reboot before the first unlock. -->
         <receiver
             android:name=".alarm.BootReceiver"
+            android:directBootAware="true"
             android:exported="true">
             <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
     </application>

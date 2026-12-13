@@ -127,4 +127,46 @@ class CalendarEventNextTriggerTest {
             event(2026, 1, 31, 10, 0, repeat = Repeat.MONTHLY, leadMinutes = 60).nextTrigger(at("2026-02-01T00:00:00Z"))
         )
     }
+
+    // --- a reminder time that has already gone by when the event is saved ---
+
+    @Test
+    fun aJustSavedEventWhoseReminderHasPassedRingsAtItsStart() {
+        // A 10:00 event with a 30-minute reminder, saved at 09:45. It used to never ring at all.
+        val e = event(2026, 6, 15, 10, 0, leadMinutes = 30)
+        val now = at("2026-06-15T09:45:00Z")
+        assertEquals(at("2026-06-15T10:00:00Z"), e.nextTrigger(now, startIfReminderPassed = true))
+        assertNull("re-arming after it rang must not ring again at the start", e.nextTrigger(now))
+    }
+
+    @Test
+    fun aReminderStillAheadIsUntouchedByTheCatchUp() {
+        val e = event(2026, 6, 15, 10, 0, leadMinutes = 30)
+        val now = at("2026-06-15T09:00:00Z")
+        assertEquals(at("2026-06-15T09:30:00Z"), e.nextTrigger(now, startIfReminderPassed = true))
+        assertEquals(at("2026-06-15T09:30:00Z"), e.nextTrigger(now))
+    }
+
+    @Test
+    fun anEventAlreadyStartedHasNothingToCatchUp() {
+        val e = event(2026, 6, 15, 10, 0, leadMinutes = 30)
+        assertNull(e.nextTrigger(at("2026-06-15T10:05:00Z"), startIfReminderPassed = true))
+    }
+
+    @Test
+    fun aRepeatingEventCatchesUpWithTodaysStartNotNextWeeksReminder() {
+        // A weekly Monday 10:00 meeting with a 30-minute reminder, switched on at 09:45 on a Monday.
+        val e = event(2026, 6, 15, 10, 0, repeat = Repeat.WEEKLY, leadMinutes = 30)
+        val now = at("2026-06-15T09:45:00Z")
+        assertEquals(at("2026-06-15T10:00:00Z"), e.nextTrigger(now, startIfReminderPassed = true))
+        assertEquals(at("2026-06-22T09:30:00Z"), e.nextTrigger(now))
+    }
+
+    @Test
+    fun anEventWithNoReminderLeadIsUntouchedByTheCatchUp() {
+        val e = event(2026, 6, 15, 10, 0)
+        val now = at("2026-06-15T09:45:00Z")
+        assertEquals(at("2026-06-15T10:00:00Z"), e.nextTrigger(now, startIfReminderPassed = true))
+        assertEquals(at("2026-06-15T10:00:00Z"), e.nextTrigger(now))
+    }
 }

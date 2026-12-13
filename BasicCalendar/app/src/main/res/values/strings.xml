@@ -2,4 +2,6 @@
     <string name="app_name">Basic Calendar</string>
     <string name="channel_alarm_name">Events</string>
     <string name="channel_alarm_desc">Rings when a calendar event is due</string>
+    <string name="channel_missed_name">Missed reminders</string>
+    <string name="channel_missed_desc">A reminder that could not ring because the phone was off when it was due</string>
 </resources>

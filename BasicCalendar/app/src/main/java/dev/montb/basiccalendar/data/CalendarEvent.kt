@@ -8,7 +8,8 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.util.UUID
 
-/** How a calendar event recurs. [NONE] fires once and then switches itself off. */
+/** How a calendar event recurs. [NONE] reminds once; it then has nothing left to ring, but stays
+ *  switched on, since the switch says whether to be reminded, not whether the event exists. */
 enum class Repeat { NONE, WEEKLY, MONTHLY, YEARLY }
 
 /**
@@ -46,8 +47,23 @@ data class CalendarEvent(
      * (for a non-repeating event) already in the past. Repeats skip calendar dates that don't
      * exist (a monthly-on-the-31st only fires in 31-day months; a yearly Feb-29 only in leap
      * years) rather than sliding to a nearby day, so it never fires on a date you didn't pick.
+     *
+     * [startIfReminderPassed]: when the soonest occurrence's reminder time has already gone by but
+     * the event itself hasn't started (a 10:00 event with a 30-minute reminder, saved at 09:45),
+     * ring at its start instead of skipping it. Without this such an event never rang at all. Only
+     * for scheduling an event just saved or switched on: re-arming one whose reminder has already
+     * rung must not ring a second time at the start.
      */
-    fun nextTrigger(now: Instant = Instant.now()): Instant? {
+    fun nextTrigger(now: Instant = Instant.now(), startIfReminderPassed: Boolean = false): Instant? {
+        val reminder = nextReminder(now)
+        if (!startIfReminderPassed || leadMinutes <= 0) return reminder
+        val start = copy(leadMinutes = 0).nextReminder(now) ?: return reminder
+        val reminderOfThatStart = start.minus(Duration.ofMinutes(leadMinutes.toLong()))
+        return if (!reminderOfThatStart.isAfter(now) && (reminder == null || start.isBefore(reminder))) start
+        else reminder
+    }
+
+    private fun nextReminder(now: Instant): Instant? {
         if (!enabled) return null
         val zone = runCatching { ZoneId.of(zoneId) }.getOrNull() ?: return null
         val time = runCatching { LocalTime.of(hour, minute) }.getOrNull() ?: return null

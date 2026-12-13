@@ -1,5 +1,6 @@
 package dev.montb.basiccalendar.ui
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -18,6 +19,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -26,6 +31,7 @@ import dev.montb.basiccalendar.alarm.AlarmNotifier
 import dev.montb.basiccalendar.alarm.AlarmService
 import dev.montb.basiccalendar.alarm.EventScheduler
 import dev.montb.basiccalendar.data.CalendarEvent
+import dev.montb.basiccalendar.data.EventStore
 import dev.montb.basiccalendar.util.Zones
 import java.time.format.DateTimeFormatter
 
@@ -33,10 +39,13 @@ import java.time.format.DateTimeFormatter
  * The full-screen event UI shown over the lock screen. The sound and vibration are produced
  * by [AlarmService]; this screen only shows the event and its Dismiss / Snooze buttons, which
  * stop the service.
+ *
+ * It shows whatever [AlarmService.ringing] says is ringing now, not whatever it was first opened
+ * for. So a second event replaces the first on screen (and Snooze snoozes the one actually
+ * ringing), and when the ringing ends any other way (auto-silence, the notification's Stop) the
+ * screen closes itself instead of keeping the display on over the lock screen indefinitely.
  */
 class RingActivity : ComponentActivity() {
-
-    private var event: CalendarEvent? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,25 +61,36 @@ class RingActivity : ComponentActivity() {
             setTurnScreenOn(true)
         }
 
-        event = intent.getStringExtra(EXTRA_ID)?.let {
-            dev.montb.basiccalendar.data.EventStore.get(this, it)
-        }
-
         setContent {
             BasicCalendarTheme {
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    RingScreen(
-                        event = event,
-                        onDismiss = { stopAlarm(); finish() },
-                        onSnooze = {
-                            stopAlarm()
-                            event?.let { EventScheduler.snooze(this, it) }
-                            finish()
-                        }
-                    )
+                val ringing by AlarmService.ringing.collectAsState()
+                val id = ringing
+                LaunchedEffect(id) { if (id == null) finish() }
+                if (id != null) {
+                    val event = remember(id) {
+                        id.takeIf { it != AlarmService.NO_EVENT }?.let { EventStore.get(this@RingActivity, it) }
+                    }
+                    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        RingScreen(
+                            event = event,
+                            onDismiss = { stopAlarm(); finish() },
+                            onSnooze = {
+                                stopAlarm()
+                                event?.let { EventScheduler.snooze(this@RingActivity, it) }
+                                finish()
+                            }
+                        )
+                    }
                 }
             }
         }
+    }
+
+    // singleTask: a later event's full-screen intent arrives here rather than as a new screen.
+    // The content follows AlarmService.ringing, so only the intent itself needs updating.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 
     private fun stopAlarm() {

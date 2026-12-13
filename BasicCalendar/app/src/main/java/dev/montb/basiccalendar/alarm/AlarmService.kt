@@ -15,8 +15,11 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Settings
+import dev.montb.basiccalendar.R
 import dev.montb.basiccalendar.data.CalendarEvent
 import dev.montb.basiccalendar.data.EventStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Foreground service that actually rings: it plays the looping alarm sound (on the alarm
@@ -44,6 +47,9 @@ class AlarmService : Service() {
         }
 
         val event = intent.getStringExtra(EXTRA_ID)?.let { EventStore.get(this, it) }
+        // Published before the notification goes up, so the ring screen it opens has something
+        // to show, and so a second event replaces the first on that screen as well as in sound.
+        announce(event?.id ?: NO_EVENT)
         val notification = AlarmNotifier.build(this, event)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(AlarmNotifier.NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
@@ -65,39 +71,64 @@ class AlarmService : Service() {
     }
 
     private fun startRinging(event: CalendarEvent?) {
-        val uri: Uri = event?.soundUri?.let { Uri.parse(it) }
-            ?: RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
-            ?: Settings.System.DEFAULT_ALARM_ALERT_URI
-        runCatching {
-            player = MediaPlayer().apply {
-                setDataSource(this@AlarmService, uri)
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                isLooping = true
-                prepare()
-                start()
-            }
-        }
+        // A second event (or a snooze) can start while one already rings. Stop the first player
+        // before starting the next: overwriting it left the first looping with nothing that
+        // could ever stop it, not even Stop or the auto-silence.
+        stopPlayer()
+        // The chosen sound first, then the system's alarm sound, then a tone built into the app.
+        // A deleted ringtone, an unreadable file, or a phone still locked after a reboot (when a
+        // ringtone kept in media storage can't be opened yet) must not leave the reminder silent.
+        player = soundsFor(event).firstNotNullOfOrNull { play(it) }
         @Suppress("DEPRECATION")
         vibrator = getSystemService(VIBRATOR_SERVICE) as? Vibrator
         // Repeat the on/off pattern from index 0 until cancelled.
         vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 700, 700), 0))
     }
 
-    override fun onDestroy() {
-        autoSilence.removeCallbacks(silenceRunnable)
+    private fun soundsFor(event: CalendarEvent?): List<Uri> = listOfNotNull(
+        event?.soundUri?.let { runCatching { Uri.parse(it) }.getOrNull() },
+        runCatching { RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM) }.getOrNull(),
+        Settings.System.DEFAULT_ALARM_ALERT_URI,
+        Uri.parse("android.resource://$packageName/${R.raw.fallback_alarm}")
+    ).distinct()
+
+    /** A started, looping player for [uri], or null (and nothing left open) if it won't play. */
+    private fun play(uri: Uri): MediaPlayer? {
+        val p = MediaPlayer()
+        return try {
+            p.setDataSource(this, uri)
+            p.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            p.isLooping = true
+            p.prepare()
+            p.start()
+            p
+        } catch (_: Exception) {
+            p.release()
+            null
+        }
+    }
+
+    private fun stopPlayer() {
         runCatching { player?.stop() }
         runCatching { player?.release() }
         player = null
+    }
+
+    override fun onDestroy() {
+        autoSilence.removeCallbacks(silenceRunnable)
+        stopPlayer()
         vibrator?.cancel()
         vibrator = null
         // Clear the ongoing notification too. It is setOngoing/setAutoCancel(false), so if the
         // service goes away without this it can be left on screen with nothing behind it.
         AlarmNotifier.dismiss(this)
+        // Nothing rings any more: the ring screen closes itself, whatever ended the ringing.
+        announce(null)
         super.onDestroy()
     }
 
@@ -107,6 +138,19 @@ class AlarmService : Service() {
 
         /** How long an unattended alarm rings before silencing itself. */
         const val AUTO_SILENCE_MS = 10 * 60 * 1000L
+
+        /** Something rings but its event couldn't be read (deleted between arming and firing). */
+        const val NO_EVENT = ""
+
+        private val state = MutableStateFlow<String?>(null)
+
+        /** The id of the event ringing right now ([NO_EVENT] if unknown), or null when nothing
+         *  rings. The ring screen shows this and closes when it becomes null. */
+        val ringing: StateFlow<String?> = state
+
+        internal fun announce(eventId: String?) {
+            state.value = eventId
+        }
 
         fun start(context: Context, eventId: String) {
             val i = Intent(context, AlarmService::class.java).putExtra(EXTRA_ID, eventId)
