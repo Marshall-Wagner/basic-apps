@@ -1,8 +1,10 @@
 package dev.montb.basicmonitor.ui
 
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -15,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -25,33 +28,68 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.montb.basicmonitor.data.Stats
 import dev.montb.basicmonitor.data.SystemStats
+import dev.montb.basicmonitor.thermal.ThermalRun
+import dev.montb.basicmonitor.thermal.ThermalSensors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.util.Date
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
+    private val thermal: ThermalViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { BasicMonitorTheme { MonitorScreen() } }
+        setContent {
+            BasicMonitorTheme {
+                var showThermal by rememberSaveable { mutableStateOf(false) }
+                if (showThermal || thermal.running) {
+                    ThermalScreen(thermal, onBack = { showThermal = false })
+                } else {
+                    MonitorScreen(thermal.runs.firstOrNull(), onOpenThermal = { showThermal = true })
+                }
+            }
+        }
+    }
+
+    // Leaving the app (or the screen turning off) ends a running thermal test: Android slows apps
+    // it can't see, so the rest of the run would measure that instead of the cooling. Turning the
+    // phone doesn't count; the ViewModel and its test carry on through that.
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) thermal.stop(ThermalViewModel.LEFT_APP)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MonitorScreen() {
+private fun MonitorScreen(lastRun: ThermalRun?, onOpenThermal: () -> Unit) {
     val context = LocalContext.current
     var stats by remember { mutableStateOf<Stats?>(null) }
-    // Refresh once a second; the sysfs / file reads run off the main thread.
-    LaunchedEffect(Unit) {
-        while (true) {
-            stats = withContext(Dispatchers.IO) { SystemStats.read(context) }
-            delay(1000)
+    var thermal by remember { mutableStateOf<ThermalSensors.Snapshot?>(null) }
+    // Refresh once a second, only while the app is on screen. The loop used to be tied to the
+    // composition, not the lifecycle, so it kept reading sysfs and calling the system every second
+    // for as long as the app sat in Recents. The sysfs / file reads run off the main thread.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                thermal = withContext(Dispatchers.IO) { ThermalSensors.snapshot(context) }
+                stats = withContext(Dispatchers.IO) { SystemStats.read(context) }
+                delay(1000)
+            }
         }
     }
 
@@ -74,6 +112,7 @@ private fun MonitorScreen() {
                 SwapCard(s)
                 StorageCard(s)
                 BatteryCard(s)
+                ThermalCard(thermal, lastRun, onOpenThermal)
             }
         }
     }
@@ -196,6 +235,44 @@ private fun BatteryCard(s: Stats) {
         subtitle = sub,
         progress = if (s.batteryPct >= 0) s.batteryPct / 100f else null
     )
+}
+
+@Composable
+private fun ThermalCard(t: ThermalSensors.Snapshot?, lastRun: ThermalRun?, onOpen: () -> Unit) {
+    val headroom = t?.headroom
+    StatCard(
+        title = "THERMAL",
+        value = t?.let { ThermalSensors.statusText(it.status) } ?: "…",
+        subtitle = when {
+            headroom != null -> "Headroom used: ${(headroom * 100).roundToInt()}%  ·  100% = severe throttling"
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> "Android 10 or later reports throttling"
+            else -> "Android's thermal status"
+        },
+        progress = headroom
+    ) {
+        Spacer(Modifier.height(6.dp))
+        val cpu = t?.cpuC
+        val gpu = t?.gpuC
+        Text(
+            if (cpu == null && gpu == null) "CPU and GPU temperature sensors: not readable by apps on this phone"
+            else listOfNotNull(
+                cpu?.let { "Hottest CPU sensor %.0f°C".format(it) },
+                gpu?.let { "GPU sensor %.0f°C".format(it) }
+            ).joinToString("  ·  "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        lastRun?.let {
+            val day = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it.at))
+            Text(
+                "Last thermal test: kept ${it.avgPct}% of its peak on average ($day)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        FilledTonalButton(onClick = onOpen) { Text("Thermal test") }
+    }
 }
 
 private fun clock(mhz: Int): String = if (mhz >= 1000) "%.2f GHz".format(mhz / 1000f) else "$mhz MHz"

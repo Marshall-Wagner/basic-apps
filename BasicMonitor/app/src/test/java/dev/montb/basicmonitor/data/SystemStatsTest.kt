@@ -50,4 +50,45 @@ class SystemStatsTest {
     fun unknownSocReturnsNull() {
         assertNull(SystemStats.matchSoc("MediaTek Dimensity 9000"))
     }
+
+    // --- parseCpuList: the kernel's list of cores, offline ones included ---
+
+    @Test
+    fun aRangeListsEveryCore() {
+        assertEquals((0..7).toList(), SystemStats.parseCpuList("0-7"))
+    }
+
+    @Test
+    fun gapsAndSingleCoresAreKept() {
+        // Cores 4 and 5 switched off by a power mode: the prime cores 6 and 7 are still listed.
+        assertEquals(listOf(0, 1, 2, 3, 6, 7), SystemStats.parseCpuList("0-3,6-7"))
+        assertEquals(listOf(0, 2), SystemStats.parseCpuList("0,2\n"))
+    }
+
+    @Test
+    fun nonsenseGivesNoCores() {
+        assertEquals(emptyList<Int>(), SystemStats.parseCpuList("x-y"))
+        assertEquals(emptyList<Int>(), SystemStats.parseCpuList("5-2"))
+    }
+
+    // --- parseMeminfo: both swap values from one read of /proc/meminfo ---
+
+    @Test
+    fun meminfoValuesAreReadInKilobytes() {
+        val lines = sequenceOf(
+            "MemTotal:       11811532 kB",
+            "SwapTotal:       4194300 kB",
+            "SwapFree:        3000000 kB",
+            "Dirty:               100 kB"
+        )
+        assertEquals(
+            mapOf("SwapTotal" to 4_194_300L, "SwapFree" to 3_000_000L),
+            SystemStats.parseMeminfo(lines, setOf("SwapTotal", "SwapFree"))
+        )
+    }
+
+    @Test
+    fun aMissingKeyIsSimplyAbsent() {
+        assertEquals(emptyMap<String, Long>(), SystemStats.parseMeminfo(sequenceOf("MemTotal: 1 kB"), setOf("SwapTotal")))
+    }
 }
