@@ -62,7 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,7 +106,8 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val sims = remember { Sims.active(context) }
-    val accountToCarrier = remember(sims) { sims.associate { it.subId.toString() to it.carrier } }
+    // Keyed by every form the call log uses for a SIM's account id (subId or ICCID).
+    val accountToCarrier = remember(sims) { Sims.carriersByAccount(context) }
     // Known voicemail numbers so the log shows "Voicemail" instead of the raw number.
     val voicemailNumbers = remember { Voicemail.knownNumbers(context) }
     val calls = vm.callLog.collectAsLazyPagingItems()
@@ -379,10 +380,10 @@ private fun VolteChip(available: Boolean?) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun KeypadScreen(onDismiss: () -> Unit, onCall: (String, Int) -> Unit) {
+fun KeypadScreen(onDismiss: () -> Unit, onCall: (String, Int) -> Unit, initialNumber: String = "") {
     val context = LocalContext.current
     val sims = remember { Sims.active(context) }
-    var input by remember { mutableStateOf("") }
+    var input by remember(initialNumber) { mutableStateOf(initialNumber) }
     var selectedSub by remember(sims) { mutableStateOf(sims.firstOrNull()?.subId ?: -1) }
     var results by remember { mutableStateOf(emptyList<Contacts.Match>()) }
     val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#")

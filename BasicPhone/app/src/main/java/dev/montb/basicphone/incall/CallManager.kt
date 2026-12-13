@@ -21,9 +21,14 @@ data class CallUiState(
 )
 
 /**
- * Bridges the [CallService] (system-owned) and the [InCallActivity] UI. Holds the live
- * [Call] + the [CallService] reference (for mute/audio routing) and a resolved contact
- * name (looked up off the main thread by the service).
+ * Bridges the [CallService] (system-owned) and the [InCallActivity] UI. Holds the live calls,
+ * the [CallService] reference (for mute/audio routing) and each call's resolved contact name
+ * (looked up off the main thread by the service).
+ *
+ * Every live call is tracked, not just the latest. With call waiting there are two: the one you
+ * are on and one ringing (or on hold). Tracking only one meant the first caller hanging up while
+ * a second was ringing cleared the ringing screen and its Answer notification, so the second call
+ * couldn't be answered; and a caller's name could carry over onto the next caller.
  */
 object CallManager {
 
@@ -31,29 +36,63 @@ object CallManager {
     val state: StateFlow<CallUiState> = _state
 
     var service: CallService? = null
-    private var call: Call? = null
-    private var contactName: String? = null
-    // Whether this call was already auto-routed to a connected Bluetooth device (e.g. the
+    private val calls = ArrayList<Call>()
+    private val names = HashMap<Call, String>()
+    // Whether the current call was already auto-routed to a connected Bluetooth device (e.g. the
     // car). Done once per call so a later manual route change (earpiece/speaker) sticks.
     private var autoRoutedBt = false
+
+    /**
+     * The call the screen is about: a ringing call first (so a waiting call can be answered),
+     * then the one you are talking on, then one being placed, then one on hold.
+     */
+    @Suppress("DEPRECATION")
+    private val call: Call?
+        get() {
+            fun latest(vararg states: Int) = calls.lastOrNull { it.state in states }
+            return latest(Call.STATE_RINGING)
+                ?: latest(Call.STATE_ACTIVE)
+                ?: latest(Call.STATE_DIALING, Call.STATE_CONNECTING, Call.STATE_SELECT_PHONE_ACCOUNT, Call.STATE_NEW)
+                ?: latest(Call.STATE_HOLDING)
+                ?: calls.lastOrNull()
+        }
 
     private val callback = object : Call.Callback() {
         override fun onStateChanged(c: Call, newState: Int) = refresh()
         override fun onDetailsChanged(c: Call, details: Call.Details) = refresh()
     }
 
-    fun setCall(newCall: Call?) {
-        call?.unregisterCallback(callback)
-        call = newCall
-        autoRoutedBt = false
-        if (newCall == null) contactName = null
-        newCall?.registerCallback(callback)
+    fun addCall(c: Call) {
+        if (c in calls) return
+        if (calls.isEmpty()) autoRoutedBt = false
+        calls += c
+        c.registerCallback(callback)
         refresh()
     }
 
-    /** Contact name resolved off the main thread by CallService. */
-    fun setContactName(name: String?) {
-        contactName = name
+    /**
+     * A call ended. Only that call goes: a call still ringing or on hold carries on. A call left
+     * on hold is resumed once it is the only one, so you are back with the first caller instead
+     * of a silent screen.
+     */
+    @Suppress("DEPRECATION")
+    fun removeCall(c: Call) {
+        c.unregisterCallback(callback)
+        calls.remove(c)
+        names.remove(c)
+        val left = calls.singleOrNull()
+        if (left != null && left.state == Call.STATE_HOLDING) left.unhold()
+        refresh()
+    }
+
+    /** Whether any call is still ringing (so its incoming-call notification must stay). */
+    @Suppress("DEPRECATION")
+    fun hasRingingCall(): Boolean = calls.any { it.state == Call.STATE_RINGING }
+
+    /** [c]'s contact name, resolved off the main thread by CallService. Kept per call. */
+    fun setContactName(c: Call, name: String) {
+        if (c !in calls) return
+        names[c] = name
         refresh()
     }
 
@@ -133,7 +172,7 @@ object CallManager {
         }
         val details = c.details
         val number = details.handle?.schemeSpecificPart
-        val name = contactName?.takeIf { it.isNotBlank() }
+        val name = names[c]?.takeIf { it.isNotBlank() }
             ?: details.callerDisplayName?.takeIf { it.isNotBlank() }   // carrier label (e.g. "Scam Likely") arrives here
             ?: number
             ?: "Unknown"

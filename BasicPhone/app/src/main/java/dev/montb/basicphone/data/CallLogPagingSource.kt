@@ -8,6 +8,7 @@ import android.provider.CallLog
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
 import dev.montb.basicphone.util.ContactNames
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -47,7 +48,11 @@ class CallLogPagingSource(private val context: Context) : PagingSource<Int, Call
                 prevKey = if (offset == 0) null else (offset - limit).coerceAtLeast(0),
                 nextKey = if (rows.size < limit) null else offset + limit
             )
-        } catch (e: SecurityException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Not just SecurityException: a Samsung or CN-ROM call-log provider can throw others,
+            // and anything uncaught here is rethrown by Paging and crashes the app on launch.
             LoadResult.Error(e)
         }
     }
@@ -65,12 +70,21 @@ class CallLogPagingSource(private val context: Context) : PagingSource<Int, Call
             CallLog.Calls.PHONE_ACCOUNT_ID,
             CallLog.Calls.NUMBER_PRESENTATION
         )
-        val sortOrder = "${CallLog.Calls.DATE} DESC LIMIT $limit OFFSET $offset"
+        // The page goes in the provider's own limit/offset query parameters, not appended to the
+        // sort order. "DESC LIMIT n OFFSET m" in sortOrder is rejected on Android 11+ by the
+        // provider's strict SQL grammar for callers without voicemail access (BasicPhone when it
+        // isn't the default dialer): IllegalArgumentException, and a crash on launch.
+        val uri = CallLog.Calls.CONTENT_URI.buildUpon()
+            .appendQueryParameter(CallLog.Calls.LIMIT_PARAM_KEY, limit.toString())
+            .appendQueryParameter(CallLog.Calls.OFFSET_PARAM_KEY, offset.toString())
+            .build()
+        val sortOrder = "${CallLog.Calls.DATE} DESC"
 
         val result = ArrayList<CallLogEntry>(limit)
-        context.contentResolver.query(
-            CallLog.Calls.CONTENT_URI, projection, null, null, sortOrder
-        )?.use { c ->
+        context.contentResolver.query(uri, projection, null, null, sortOrder)?.use { c ->
+            // A provider that ignores the parameters returns the whole log: take this page from it
+            // rather than show every page as the whole log again.
+            if (c.count > limit && offset > 0 && !c.moveToPosition(offset - 1)) return result
             val idIdx = c.getColumnIndexOrThrow(CallLog.Calls._ID)
             val numIdx = c.getColumnIndexOrThrow(CallLog.Calls.NUMBER)
             val nameIdx = c.getColumnIndexOrThrow(CallLog.Calls.CACHED_NAME)
@@ -79,7 +93,7 @@ class CallLogPagingSource(private val context: Context) : PagingSource<Int, Call
             val durIdx = c.getColumnIndexOrThrow(CallLog.Calls.DURATION)
             val acctIdx = c.getColumnIndexOrThrow(CallLog.Calls.PHONE_ACCOUNT_ID)
             val presIdx = c.getColumnIndexOrThrow(CallLog.Calls.NUMBER_PRESENTATION)
-            while (c.moveToNext()) {
+            while (result.size < limit && c.moveToNext()) {
                 val number = c.getString(numIdx) ?: ""
                 // Prefer the log's cached name; otherwise look up the contact (cached,
                 // and we're already on Dispatchers.IO here).

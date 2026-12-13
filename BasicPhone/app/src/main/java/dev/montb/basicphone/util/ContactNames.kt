@@ -14,6 +14,10 @@ object ContactNames {
 
     private val cache = ConcurrentHashMap<String, String>()
 
+    /** Forget every cached name and miss. The cache lived as long as the process (the in-call
+     *  service keeps it alive), so a contact added or renamed stayed shown as a bare number. */
+    fun clear() = cache.clear()
+
     fun lookup(context: Context, number: String): String? {
         if (number.isBlank()) return null
         cache[number]?.let { return it.ifEmpty { null } }

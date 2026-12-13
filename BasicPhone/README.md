@@ -16,6 +16,8 @@ A minimal **default dialer / phone app**: call log, in-call UI, and spam screeni
 
 - **Call log**: live-updating (Paging 3 + `ContentObserver`), with contact names, call types, durations, and an offline spam hint for repeated/hidden unknowns
 - **In-call screen**: mute, speaker, Bluetooth call-audio routing (auto-routes to a connected car), an in-call DTMF keypad, and one-tap "send voicemail PIN"
+- **Call waiting**: a second call rings on screen while you're on the first and can be answered; if either caller hangs up, the other call carries on, and a call left on hold resumes when it is the only one
+- **Phone-number links**: a `tel:` link or another app's Call button opens the keypad with the number filled in
 - **STIR/SHAKEN spam screening** (`CallScreeningService`): silence or reject calls that fail carrier attestation; opt-in, all on-device, no number lists
 - **Voicemail**: per-SIM saved number + PIN with DTMF auto-send, sidestepping the phone's broken voicemail setting
 - **Multi-SIM**, VoLTE indicator, full-screen incoming-call notification (`CallStyle`), automatic missed-call-count clearing

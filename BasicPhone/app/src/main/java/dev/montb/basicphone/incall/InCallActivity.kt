@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import dev.montb.basicphone.ui.BasicPhoneTheme
 import dev.montb.basicphone.util.Prefs
+import dev.montb.basicphone.util.Sims
 import kotlin.concurrent.thread
 
 /** Full-screen in-call UI; shows over the lock screen for incoming/active calls. */
@@ -25,6 +26,14 @@ class InCallActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
+        } else {
+            // Android 8.0 (API 26) has neither call nor the manifest attributes: without these
+            // flags an incoming call on a locked phone opened behind the lock screen, unseen.
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
         }
         setContent {
             BasicPhoneTheme {
@@ -50,7 +59,7 @@ class InCallActivity : ComponentActivity() {
                         onSendPin = {
                             // Send the saved PIN for this call's SIM as DTMF, off the
                             // main thread (sendDtmfSequence sleeps between tones).
-                            val subId = state.accountId?.toIntOrNull() ?: -1
+                            val subId = Sims.subIdForAccount(this@InCallActivity, state.accountId) ?: -1
                             val pin = Prefs.voicemailPin(this@InCallActivity, subId)
                             if (pin != null) thread { CallManager.sendDtmfSequence("$pin#") }
                         },

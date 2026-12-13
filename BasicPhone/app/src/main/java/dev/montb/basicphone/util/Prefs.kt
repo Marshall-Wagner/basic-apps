@@ -66,7 +66,11 @@ object Prefs {
     private fun readPin(context: Context, key: String): String? {
         val stored = prefs(context).getString(key, null)?.takeIf { it.isNotBlank() } ?: return null
         PinCrypto.decrypt(stored)?.takeIf { it.isNotBlank() }?.let { return it }
-        // Legacy plaintext: hand it back, and migrate it to encrypted-at-rest.
+        // Legacy plaintext is a PIN as typed: digits, * # and pauses. Anything else is ciphertext
+        // that no longer decrypts (the keystore key was lost). That used to be treated as a
+        // plaintext PIN too: "Send PIN" sent the ciphertext as tones, and re-saving it encrypted
+        // destroyed the real PIN for good. Leave it untouched and report no PIN instead.
+        if (!stored.all { it.isDigit() || it == '*' || it == '#' || it == ',' }) return null
         prefs(context).edit().putString(key, PinCrypto.encrypt(stored)).apply()
         return stored
     }
