@@ -17,14 +17,17 @@ Applies to all eight apps, same steps for each:
 
 ## 0. The one toolchain rule
 
-Build with **JDK 17 or 21**. Your JDK 22/23/24/25/26 are **too new** for the Android
-Gradle Plugin and will fail the build.
+Build with the **JDK bundled with Android Studio** (JDK 25 in Android Studio Rabbit).
+The projects use Gradle 9.7.1 and Android Gradle Plugin 9.5.3, which need JDK 17 to 25.
+JDK 27 will not work: Gradle 9.7.1 can't run on it. The JDK only runs on your PC while
+building, so a newer one doesn't make the apps faster or safer.
 
-- **Easiest:** open the project in **Android Studio Panda**: it uses its own bundled
-  JDK and ignores your system Java entirely.
-- **Command line:** point `JAVA_HOME` at JDK 21 first:
+- **Easiest:** open the project in **Android Studio**: it uses its bundled JDK by
+  default (Settings > Build, Execution, Deployment > Build Tools > Gradle > Gradle JDK).
+- **Command line:** point `JAVA_HOME` at that same JDK, the `jbr` folder inside your
+  Android Studio install:
   ```bash
-  export JAVA_HOME=/usr/lib/jvm/jdk-21-oracle-x64
+  export JAVA_HOME=/path/to/android-studio/jbr
   ```
 
 ---
@@ -45,14 +48,14 @@ version." It needs a signing key, covered in step 3.
 
 From inside a project folder (e.g. `BasicSms/`):
 ```bash
-export JAVA_HOME=/usr/lib/jvm/jdk-21-oracle-x64
+export JAVA_HOME=/path/to/android-studio/jbr
 ./gradlew assembleDebug
 ```
 Output: `app/build/outputs/apk/debug/app-debug.apk`
 
 > First run downloads Gradle + dependencies (a few minutes). If `./gradlew` is
 > missing, open the project once in Android Studio (it generates the wrapper), or
-> install Gradle and run `gradle wrapper --gradle-version 8.11.1`.
+> install Gradle and run `gradle wrapper --gradle-version 9.7.1`.
 
 Install it (see step 5).
 
@@ -114,7 +117,7 @@ the release build at it:
 
 ### 3c. Build it
 ```bash
-export JAVA_HOME=/usr/lib/jvm/jdk-21-oracle-x64
+export JAVA_HOME=/path/to/android-studio/jbr
 ./gradlew assembleRelease
 ```
 Output: `app/build/outputs/apk/release/app-release.apk` ← optimized + signed.

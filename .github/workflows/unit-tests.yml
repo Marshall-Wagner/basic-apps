@@ -40,11 +40,12 @@ jobs:
       - name: Check out
         uses: actions/checkout@v5
 
-      - name: Set up JDK 17
+      # 25 matches the JDK Android Studio bundles, so CI builds the way local builds do.
+      - name: Set up JDK 25
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '25'
 
       # GitHub's ubuntu runners already ship the Android SDK, so use it directly rather than the
       # third-party android-actions/setup-android action. That action began failing on an updated
@@ -59,14 +60,15 @@ jobs:
           echo "sdkmanager: $SDKMANAGER"
           echo "ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          "$SDKMANAGER" "platforms;android-35" "build-tools;36.0.0"
 
-      # No Gradle wrapper is committed, so provision Gradle here. 8.9 is the version AGP
-      # 8.7.3 targets; setup-gradle puts `gradle` on PATH and caches the build.
+      # No Gradle wrapper is committed, so provision Gradle here. Keep this equal to the
+      # distributionUrl in each app's gradle-wrapper.properties (AGP 9.5 needs 9.6.0 or newer);
+      # setup-gradle puts `gradle` on PATH and caches the build.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '9.7.1'
 
       - name: Run unit tests
         working-directory: ${{ matrix.app }}

@@ -62,7 +62,7 @@ Prebuilt, signed APKs are on the [Releases page](https://github.com/Marshall-Wag
 
 ## Building
 
-Each app is an independent Gradle project; open any one in Android Studio and run it. See [BUILD.md](BUILD.md) for details. Requires JDK 17 or 21 (not 22+).
+Each app is an independent Gradle project; open any one in Android Studio and run it. See [BUILD.md](BUILD.md) for details. Builds with JDK 17 to 25; Android Studio's bundled JDK is the simplest choice.
 
 ## Status & scope
 
