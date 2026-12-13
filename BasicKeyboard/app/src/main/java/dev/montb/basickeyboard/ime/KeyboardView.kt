@@ -341,8 +341,15 @@ class KeyboardView(
             // Hangul consonant), so it goes through onKey where the composer can see it. Plain
             // uppercasing is literal text and takes the onKeyText path as before.
             val alt = action.shiftText
-            if (alt != null) listener.onKey(KeyAction.Char(alt, action.popup))
-            else listener.onKeyText(action.text.uppercase())
+            val upper = action.text.uppercase()
+            when {
+                alt != null -> listener.onKey(KeyAction.Char(alt, action.popup))
+                // No case to change (a Hangul vowel or plain consonant, a symbol): shift doesn't
+                // alter it, so it stays ordinary input. Sending it as literal text bypassed the
+                // Hangul composer, so with shift or caps on ㅎ ㅏ ㄴ typed as loose jamo, not 한.
+                upper == action.text -> listener.onKey(action)
+                else -> listener.onKeyText(upper)
+            }
         } else {
             listener.onKey(action)
         }

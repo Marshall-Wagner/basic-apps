@@ -1,6 +1,8 @@
 [versions]
-agp = "8.7.3"
-kotlin = "2.0.21"
+agp = "9.5.3"
+# AGP 9 builds Kotlin itself; the Compose compiler plugin below uses this version,
+# and that pins the Kotlin compiler AGP runs.
+kotlin = "2.4.21"
 coreKtx = "1.15.0"
 activityCompose = "1.9.3"
 composeBom = "2024.12.01"
@@ -16,5 +18,4 @@ androidx-material3 = { group = "androidx.compose.material3", name = "material3" 
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

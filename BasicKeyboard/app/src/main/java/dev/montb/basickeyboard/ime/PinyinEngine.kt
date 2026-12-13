@@ -1,6 +1,9 @@
 package dev.montb.basickeyboard.ime
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import java.util.PriorityQueue
 
 /**
  * Minimal, fully offline pinyin -> Hanzi conversion.
@@ -13,9 +16,8 @@ import android.content.Context
  *
  *     pinyin<TAB>word<TAB>frequency
  *
- * with `#` comments and blank lines ignored. Higher frequency ranks first. The shipped file is
- * a small seed so the whole path works; swapping in a full open dataset (RIME/luna_pinyin,
- * pinyin-data, CC-CEDICT) is just replacing that one file, see tools/make_pinyin_dict.py.
+ * with `#` comments and blank lines ignored. Higher frequency ranks first. See
+ * tools/make_pinyin_dict.py for how the shipped file is built.
  * By convention ü is written "v" (as every Chinese IME accepts), e.g. 女 = "nv".
  *
  * The parse/lookup functions are pure and `internal` so they can be unit-tested off-device;
@@ -31,35 +33,50 @@ object PinyinEngine {
 
     internal data class Entry(val word: String, val freq: Int)
 
-    /** pinyin key -> entries, most frequent first. */
-    private var dict: Map<String, List<Entry>> = emptyMap()
-    /** Keys in sorted order, so prefix prediction is a binary-search range, not a full scan. */
-    private var keys: List<String> = emptyList()
-    private var loaded = false
+    /** The loaded dictionary: key -> entries (most frequent first), plus the keys in sorted
+     *  order so prefix prediction is a binary-search range. Swapped in whole, once, so a reader
+     *  on the main thread never sees a half-built one. */
+    private class Data(val dict: Map<String, List<Entry>>, val keys: List<String>)
+
+    @Volatile private var data = Data(emptyMap(), emptyList())
+    @Volatile private var state = State.NOT_LOADED
+
+    private enum class State { NOT_LOADED, LOADING, LOADED }
+
+    private val WHITESPACE = Regex("\\s+")
 
     /**
-     * Read the dictionary asset once. Called the first time Chinese is selected rather than at
-     * service start, so an English-only session never pays for it. A failure leaves an empty
-     * dictionary (no candidates) rather than crashing the keyboard.
-     *
-     * NOTE: this parses on the calling thread. That is fine for the seed file; if you swap in a
-     * multi-megabyte dictionary, move this onto a background thread to avoid a first-switch hitch.
+     * Read the dictionary asset once, on a background thread: the shipped file has 65k entries,
+     * and parsing it on the keyboard's thread froze the keys on the first switch to Chinese.
+     * Called the first time Chinese is selected (or the keyboard starts in Chinese), so an
+     * English-only session never pays for it. [onLoaded] runs on the main thread when it is ready,
+     * so letters typed meanwhile can get their candidates. A failure leaves an empty dictionary.
      */
-    fun ensureLoaded(context: Context) {
-        if (loaded) return
-        loaded = true
-        runCatching {
-            context.assets.open(ASSET).bufferedReader().useLines { dict = parse(it) }
-        }
-        keys = dict.keys.sorted()
+    fun ensureLoaded(context: Context, onLoaded: (() -> Unit)? = null) {
+        if (state != State.NOT_LOADED) return
+        state = State.LOADING
+        val app = context.applicationContext
+        Thread {
+            val dict = runCatching {
+                app.assets.open(ASSET).bufferedReader().useLines { parse(it) }
+            }.getOrDefault(emptyMap())
+            data = Data(dict, dict.keys.sorted())
+            state = State.LOADED
+            if (onLoaded != null) Handler(Looper.getMainLooper()).post(onLoaded)
+        }.apply { name = "pinyin-dict"; isDaemon = true }.start()
     }
 
     /** True when a dictionary actually loaded, so the UI can say so instead of looking broken. */
-    fun hasDictionary(): Boolean = dict.isNotEmpty()
+    fun hasDictionary(): Boolean = data.dict.isNotEmpty()
+
+    /** Still reading the dictionary: the UI says so rather than "no dictionary". */
+    fun isLoading(): Boolean = state == State.LOADING
 
     /** Candidates for the pinyin typed so far, best first. */
-    fun candidates(input: String, limit: Int = 40): List<Candidate> =
-        lookup(dict, keys, input, limit)
+    fun candidates(input: String, limit: Int = 40): List<Candidate> {
+        val d = data
+        return lookup(d.dict, d.keys, input, limit)
+    }
 
     internal fun parse(lines: Sequence<String>): Map<String, List<Entry>> {
         val acc = HashMap<String, MutableList<Entry>>()
@@ -68,7 +85,7 @@ object PinyinEngine {
             if (line.isEmpty() || line.startsWith("#")) continue
             // Split on any whitespace run: neither pinyin nor Hanzi contain spaces, so this
             // accepts tab- or space-separated files without the format being fragile.
-            val parts = line.split(Regex("\\s+"))
+            val parts = line.split(WHITESPACE)
             if (parts.size < 2) continue
             val key = parts[0].trim().lowercase()
             val word = parts[1].trim()
@@ -86,6 +103,12 @@ object PinyinEngine {
      *     by frequency so common words surface early,
      *  3. if nothing matched the whole input, the longest prefix that IS in the dictionary, so
      *     the user can commit part of it and keep typing the rest.
+     *
+     * Predictions are merged, not sorted: one letter matches thousands of keys ("s" about 5,000)
+     * and tens of thousands of entries, and sorting them all on every keypress made typing lag.
+     * Each key's entries are already most-frequent-first, so a heap holding one entry per key
+     * yields the overall best in order and stops as soon as [limit] words are found. Ties come
+     * out in key order, then list order, exactly as the stable sort it replaces did.
      */
     internal fun lookup(
         dict: Map<String, List<Entry>>,
@@ -108,15 +131,24 @@ object PinyinEngine {
         add(input)
 
         if (out.size < limit) {
-            val preds = ArrayList<Pair<Entry, Int>>()
-            for (k in prefixKeys(keys, input)) {
-                if (k == input) continue
-                dict[k]?.forEach { e -> preds += e to k.length }
+            val lists = prefixKeys(keys, input).filter { it != input }.mapNotNull { k -> dict[k]?.let { k to it } }
+            // (list index, position in list), best first: freq, then key order, then position.
+            val heap = PriorityQueue<IntArray>(maxOf(1, lists.size)) { a, b ->
+                val fa = lists[a[0]].second[a[1]].freq
+                val fb = lists[b[0]].second[b[1]].freq
+                when {
+                    fa != fb -> fb.compareTo(fa)
+                    a[0] != b[0] -> a[0].compareTo(b[0])
+                    else -> a[1].compareTo(b[1])
+                }
             }
-            preds.sortByDescending { it.first.freq }
-            for ((e, keyLen) in preds) {
-                if (out.size >= limit) break
-                if (!out.containsKey(e.word)) out[e.word] = Candidate(e.word, keyLen)
+            lists.forEachIndexed { i, (_, entries) -> if (entries.isNotEmpty()) heap.add(intArrayOf(i, 0)) }
+            while (out.size < limit && heap.isNotEmpty()) {
+                val top = heap.poll()!!
+                val (key, entries) = lists[top[0]]
+                val e = entries[top[1]]
+                if (!out.containsKey(e.word)) out[e.word] = Candidate(e.word, key.length)
+                if (top[1] + 1 < entries.size) heap.add(intArrayOf(top[0], top[1] + 1))
             }
         }
 

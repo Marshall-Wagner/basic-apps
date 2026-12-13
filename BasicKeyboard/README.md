@@ -20,6 +20,7 @@ A minimal **offline keyboard**: English, Russian, Chinese, Japanese and Korean, 
 - **Number pad** shown automatically for numeric, date/time, and phone fields: just the digits plus the separators those need (`: - .` for times/dates, `+ * #` on the dial pad), with an ABC key back to letters
 - **Long-press** for accents and numbers, plus multi-touch key rollover so fast typing never drops a key
 - **Held backspace** accelerates and switches to whole-word deletes
+- **Undo for large deletes**: after the keyboard deletes 20 or more characters in one go, a "Restore deleted text" chip puts them back. The text is held in memory only, withdrawn once the message is sent, and never kept or even read in a password field. The setup screen lists each large delete (when, which app, how many characters, how), never the text itself, so a vanished message can be traced to the keyboard or ruled out
 - **Clipboard strip** with history that ignores sensitive clips (passwords/OTPs flagged `EXTRA_IS_SENSITIVE`), plus a password-manager shortcut
 - **Adjustable layout**: row height, square-key and compact-grid styles, a vibration toggle, and automatic dark/light theming
 

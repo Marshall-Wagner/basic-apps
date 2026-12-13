@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.text.format.DateUtils
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -36,6 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import dev.montb.basickeyboard.ime.DeleteBurst
+import dev.montb.basickeyboard.ime.DeleteLog
 import dev.montb.basickeyboard.ime.KeyboardPrefs
 import dev.montb.basickeyboard.ime.PasswordManagers
 
@@ -44,6 +47,11 @@ import dev.montb.basickeyboard.ime.PasswordManagers
  * user through the two steps: enable in settings, then pick it as the active keyboard.
  */
 class MainActivity : ComponentActivity() {
+
+    // Bumped every time this screen comes back to the front, so the deletion log re-reads what
+    // the keyboard recorded while the user was typing elsewhere.
+    private var resumes by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -57,11 +65,17 @@ class MainActivity : ComponentActivity() {
                             (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
                                 .showInputMethodPicker()
                         },
-                        onLanguages = { openSubtypeSettings() }
+                        onLanguages = { openSubtypeSettings() },
+                        logRefresh = resumes
                     )
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumes++
     }
 
     /**
@@ -91,7 +105,12 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun SetupScreen(onEnable: () -> Unit, onChoose: () -> Unit, onLanguages: () -> Unit) {
+private fun SetupScreen(
+    onEnable: () -> Unit,
+    onChoose: () -> Unit,
+    onLanguages: () -> Unit,
+    logRefresh: Int
+) {
     // Top-aligned, not centered: with verticalScroll, Arrangement.Center only behaves while
     // the content fits (the tall ROG screens). On a shorter screen (HTC 10) the content
     // overflows and centering pushes the lower options, square keys, grid, vibration, password
@@ -161,6 +180,9 @@ private fun SetupScreen(onEnable: () -> Unit, onChoose: () -> Unit, onLanguages:
         PasswordManagerPicker()
 
         Spacer(Modifier.height(24.dp))
+        DeleteLogSection(logRefresh)
+
+        Spacer(Modifier.height(24.dp))
         Text(
             "Tip: long-press the ☺ key (the one hinted 🌐) to pick a language. " +
                 "Long-press a letter for accents.",
@@ -170,6 +192,62 @@ private fun SetupScreen(onEnable: () -> Unit, onChoose: () -> Unit, onLanguages:
         // Breathing room so the last option clears the bottom edge when scrolled fully down.
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/**
+ * The keyboard's record of its own large deletions (see DeleteLog). It answers "did the keyboard
+ * delete my message?" with evidence: an entry at that moment says yes and how; none says no.
+ */
+@Composable
+private fun DeleteLogSection(refresh: Int) {
+    val context = LocalContext.current
+    var entries by remember(refresh) { mutableStateOf(DeleteLog.entries(context)) }
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        Text("Large deletions", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "If text vanishes while you type, check here. The keyboard notes each time it deletes " +
+                "${DeleteBurst.BULK_CHARS} or more characters in one go: when, in which app, how " +
+                "many, and how. It never keeps the text itself. No entry at that moment means the " +
+                "keyboard didn't delete it. Right after a large delete, the orange \"Restore " +
+                "deleted text\" chip in the keyboard's top bar puts the text back.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        if (entries.isEmpty()) {
+            Text("Nothing recorded.", style = MaterialTheme.typography.bodyMedium)
+        } else {
+            entries.forEach { e ->
+                Text(
+                    "${whenText(context, e.at)}  ·  ${appName(context, e.app)}",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    "${e.chars} characters: ${DeleteLog.how(e)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            Button(onClick = { DeleteLog.clear(context); entries = emptyList() }) {
+                Text("Clear log")
+            }
+        }
+    }
+}
+
+private fun whenText(context: Context, at: Long): String = DateUtils.formatDateTime(
+    context, at,
+    DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH
+)
+
+/** The app's name where Android lets us look it up, else its package name (Android 11+ hides
+ *  most other apps from a keyboard's setup screen, and the package still identifies it). */
+private fun appName(context: Context, pkg: String): String = try {
+    val pm = context.packageManager
+    pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+} catch (_: Exception) {
+    pkg
 }
 
 @OptIn(ExperimentalLayoutApi::class)

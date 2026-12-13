@@ -61,7 +61,15 @@ class CandidatesView(
         if (candidates.isEmpty()) {
             // Distinguish "nothing matches this pinyin" from "the dictionary never loaded", so a
             // missing/!broken asset doesn't just look like a dead keyboard.
-            row.addView(note(if (PinyinEngine.hasDictionary()) "No match" else "No dictionary loaded"))
+            row.addView(
+                note(
+                    when {
+                        PinyinEngine.hasDictionary() -> "No match"
+                        PinyinEngine.isLoading() -> "Loading dictionary…"
+                        else -> "No dictionary loaded"
+                    }
+                )
+            )
             return
         }
         candidates.forEach { row.addView(candidate(it)) }

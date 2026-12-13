@@ -22,6 +22,18 @@ object ClipboardStore {
     private const val SEP = ""   // unlikely-in-text separator
     private const val MAX = 20
 
+    /**
+     * Hash of a clip seen on the clipboard while a password field was focused, which is almost
+     * certainly a password copied from a manager that didn't flag it sensitive. Only its hash is
+     * kept (never the text), in memory only, and a clip matching it is never saved or shown.
+     */
+    @Volatile private var secretHash: Int? = null
+
+    /** The live clip is (probably) a password: keep it out of history and the chips from now on. */
+    fun markSecret(context: Context) {
+        currentClip(context)?.let { secretHash = it.hashCode() }
+    }
+
     /** Current system clipboard text plus our saved history, newest first, de-duped. */
     fun items(context: Context): List<String> {
         val result = LinkedHashSet<String>()
@@ -76,7 +88,10 @@ object ClipboardStore {
         // Never surface or store sensitive copies (passwords/OTPs). Password managers
         // flag them; we skip those clips entirely so they never enter the history.
         if (isSensitive(clip.description)) return null
-        return clip.getItemAt(0).coerceToText(context)?.toString()?.takeIf { it.isNotBlank() }
+        val text = clip.getItemAt(0).coerceToText(context)?.toString()?.takeIf { it.isNotBlank() }
+            ?: return null
+        // Unflagged, but it was on the clipboard in a password field: treat it as sensitive too.
+        return if (text.hashCode() == secretHash) null else text
     }
 
     /** True if the clip is flagged sensitive (Android 13+ EXTRA_IS_SENSITIVE), or, as a
