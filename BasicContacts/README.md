@@ -16,9 +16,9 @@ A minimal **contacts manager** over `ContactsContract`, with vCard import/export
 
 - **Contact list, detail, and edit** screens with photos
 - Quick actions from a contact: call, text, email
-- **vCard (`.vcf`) import & export** for portable, offline backups
-- Add / edit / delete against the system contacts provider
-- **Add-contact hand-off**: opens straight into a prefilled new-contact editor when another app sends an "add contact" intent with a number (e.g. BasicSms' "+" or the dialer's "add contact")
+- **vCard (`.vcf`) import & export** for portable, offline backups. Reads vCard 2.1 as well as 3.0 (quoted-printable text in any charset, as stock Android and many Chinese ROMs export it) and iCloud's grouped `item1.TEL` lines; an oversized photo is shrunk rather than failing the contact
+- Add / edit / delete against the system contacts provider. A save changes only what you changed, in place: a number keeps its type (Mobile stays Mobile), and a contact merged from several accounts isn't duplicated onto one of them
+- **Add-contact hand-off**: opens straight into a prefilled new-contact editor when another app sends an "add contact" intent with a number, name or email (e.g. BasicSms' "+" or the dialer's "add contact"), and tells that app when the contact is saved. A "view contact" link opens that contact
 
 ## Notable implementation
 

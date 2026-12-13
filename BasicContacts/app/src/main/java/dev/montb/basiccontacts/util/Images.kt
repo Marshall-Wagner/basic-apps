@@ -59,6 +59,16 @@ object Images {
      * Read a picked photo URI and re-encode as a reasonably sized JPEG to store on the
      * contact (the provider keeps photos small; a multi-MB camera shot is wasteful).
      */
+    /** Photo bytes (any size, from a vCard) shrunk to a contact-sized JPEG, or null if they
+     *  aren't a readable image. A full-size photo is too big for one contacts write. */
+    fun shrinkForContact(bytes: ByteArray, maxSize: Int = 512): ByteArray? = runCatching {
+        val bmp = decodeBytes(bytes, maxSize) ?: return null
+        java.io.ByteArrayOutputStream().use { out ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            out.toByteArray()
+        }
+    }.getOrNull()
+
     fun readAsContactJpeg(context: Context, uri: Uri, maxSize: Int = 512): ByteArray? = runCatching {
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: return null

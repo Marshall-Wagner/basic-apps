@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
@@ -12,8 +11,8 @@ android {
         applicationId = "dev.montb.basiccontacts"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.2"
+        versionCode = 3
+        versionName = "1.0.4"
 
         // Your ROG Phone 6 is arm64 (Snapdragon 8+ Gen 1). Building ONLY arm64-v8a
         // keeps the APK small and skips emitting code for ABIs you'll never run.
@@ -37,9 +36,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+    // AGP 9 compiles Kotlin itself (no kotlin-android plugin), and the Kotlin JVM target
+    // follows targetCompatibility above, so there is no separate kotlinOptions block.
     buildFeatures {
         compose = true
     }

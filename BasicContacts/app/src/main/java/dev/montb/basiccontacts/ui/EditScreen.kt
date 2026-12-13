@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.montb.basiccontacts.data.EditableContact
+import dev.montb.basiccontacts.data.InsertRequest
 import dev.montb.basiccontacts.data.LabeledValue
 import dev.montb.basiccontacts.util.Images
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +64,7 @@ import kotlinx.coroutines.withContext
 fun EditContactScreen(
     vm: ContactsViewModel,
     contactId: Long?,
-    prefillPhone: String? = null,
+    prefill: InsertRequest? = null,
     onDone: () -> Unit,
     onCancel: () -> Unit
 ) {
@@ -71,12 +72,15 @@ fun EditContactScreen(
     var saving by remember { mutableStateOf(false) }
 
     // Load existing contact (edit) or start blank (add).
-    val loaded by produceState<EditableContact?>(initialValue = null, key1 = contactId) {
+    val loaded by produceState<EditableContact?>(initialValue = null, key1 = contactId, key2 = prefill) {
         value = if (contactId == null) {
-            // New contact: prefill the number when opened via an "add contact" intent.
-            val phone = prefillPhone?.takeIf { it.isNotBlank() }
-            if (phone != null) EditableContact(phones = listOf(LabeledValue(phone, EditableContact.PHONE_MOBILE)))
-            else EditableContact()
+            // New contact: prefill what another app's "add contact" handed over.
+            val p = prefill
+            EditableContact(
+                displayName = p?.name.orEmpty(),
+                phones = listOf(LabeledValue(p?.phone.orEmpty(), EditableContact.PHONE_MOBILE)),
+                emails = p?.email?.let { listOf(LabeledValue(it, EditableContact.EMAIL_HOME)) } ?: emptyList()
+            )
         } else vm.editable(contactId)
     }
     val initial = loaded ?: return  // brief spinner-free wait; recomposes when ready

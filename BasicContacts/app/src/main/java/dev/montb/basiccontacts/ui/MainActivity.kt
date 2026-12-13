@@ -2,6 +2,9 @@ package dev.montb.basiccontacts.ui
 
 import android.Manifest
 import android.app.Activity
+import android.net.Uri
+import androidx.compose.runtime.LaunchedEffect
+import dev.montb.basiccontacts.data.InsertRequest
 import android.content.Intent
 import android.os.Bundle
 import android.provider.ContactsContract
@@ -32,7 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -43,9 +46,15 @@ import android.content.pm.PackageManager
 import dev.montb.basiccontacts.data.ContactSummary
 
 class MainActivity : ComponentActivity() {
+
+    // What another app asked for: add a contact, or view one. Kept as state the screen reacts to.
+    // A new request while already open (singleTop) used to recreate() the whole activity, which
+    // threw away whatever was being typed in the editor.
+    private val request = mutableStateOf<Request?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefillPhone = insertPhoneFrom(intent)
+        if (savedInstanceState == null) request.value = requestFrom(intent)
         setContent {
             BasicContactsTheme {
                 Surface(
@@ -53,40 +62,51 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     val vm: ContactsViewModel = viewModel()
-                    AppRoot(vm, prefillPhone)
+                    AppRoot(vm, request.value, onHandled = { request.value = null })
                 }
             }
         }
     }
 
-    // A fresh "add contact" hand-off can arrive while we're already open (singleTop);
-    // re-run onCreate so the prefilled editor comes up.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        recreate()
+        requestFrom(intent)?.let { request.value = it }
     }
 }
 
-/** The phone number from an ACTION_INSERT / ACTION_INSERT_OR_EDIT contact intent, else null. */
-private fun insertPhoneFrom(intent: Intent?): String? {
-    if (intent?.action != Intent.ACTION_INSERT && intent?.action != Intent.ACTION_INSERT_OR_EDIT) return null
-    return intent.getStringExtra(ContactsContract.Intents.Insert.PHONE)?.takeIf { it.isNotBlank() }
+private sealed interface Request {
+    data class Insert(val prefill: InsertRequest) : Request
+    data class View(val uri: Uri) : Request
+}
+
+/** An "add contact" (ACTION_INSERT / INSERT_OR_EDIT, with any of a name, phone or email) or a
+ *  "view contact" (ACTION_VIEW on a contact URI) request, else null. */
+private fun requestFrom(intent: Intent?): Request? = when (intent?.action) {
+    Intent.ACTION_INSERT, Intent.ACTION_INSERT_OR_EDIT -> Request.Insert(
+        InsertRequest(
+            name = intent.getStringExtra(ContactsContract.Intents.Insert.NAME)?.takeIf { it.isNotBlank() },
+            phone = intent.getStringExtra(ContactsContract.Intents.Insert.PHONE)?.takeIf { it.isNotBlank() },
+            email = intent.getStringExtra(ContactsContract.Intents.Insert.EMAIL)?.takeIf { it.isNotBlank() }
+        )
+    )
+    Intent.ACTION_VIEW -> intent.data?.let { Request.View(it) }
+    else -> null
 }
 
 private sealed interface Nav {
     data object List : Nav
     data class Detail(val contact: ContactSummary) : Nav
-    data class Edit(val contactId: Long?, val prefillPhone: String? = null) : Nav  // null id = new
+    data class Edit(val contactId: Long?, val prefill: InsertRequest? = null) : Nav  // null id = new
 }
 
 @Composable
-private fun AppRoot(vm: ContactsViewModel, initialPrefillPhone: String? = null) {
+private fun AppRoot(vm: ContactsViewModel, request: Request?, onHandled: () -> Unit) {
     val context = LocalContext.current
     val activity = context as? Activity
     // Launched from another app's "add contact" (BasicSms / dialer): open straight into a
     // prefilled new-contact editor, and finish back to the caller when done.
-    val startedForInsert = initialPrefillPhone != null
+    var startedForInsert by remember { mutableStateOf(false) }
 
     fun hasContactsPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
@@ -131,8 +151,17 @@ private fun AppRoot(vm: ContactsViewModel, initialPrefillPhone: String? = null) 
         ActivityResultContracts.CreateDocument("text/x-vcard")
     ) { uri -> if (uri != null) vm.exportVcf(uri) }
 
-    var nav: Nav by remember {
-        mutableStateOf<Nav>(if (startedForInsert) Nav.Edit(null, initialPrefillPhone) else Nav.List)
+    var nav: Nav by remember { mutableStateOf<Nav>(Nav.List) }
+    LaunchedEffect(request) {
+        when (request) {
+            is Request.Insert -> {
+                startedForInsert = true
+                nav = Nav.Edit(null, request.prefill)
+            }
+            is Request.View -> vm.summaryFor(request.uri)?.let { nav = Nav.Detail(it) }
+            null -> return@LaunchedEffect
+        }
+        onHandled()
     }
     BackHandler(enabled = nav != Nav.List) {
         if (startedForInsert) activity?.finish() else nav = Nav.List
@@ -153,8 +182,14 @@ private fun AppRoot(vm: ContactsViewModel, initialPrefillPhone: String? = null) 
             onDeleted = { nav = Nav.List }
         )
         is Nav.Edit -> EditContactScreen(
-            vm, current.contactId, current.prefillPhone,
-            onDone = { if (startedForInsert) activity?.finish() else nav = Nav.List },
+            vm, current.contactId, current.prefill,
+            onDone = {
+                if (startedForInsert) {
+                    // Tell an app that asked for the result that the contact was saved.
+                    activity?.setResult(Activity.RESULT_OK)
+                    activity?.finish()
+                } else nav = Nav.List
+            },
             onCancel = { if (startedForInsert) activity?.finish() else nav = Nav.List }
         )
     }

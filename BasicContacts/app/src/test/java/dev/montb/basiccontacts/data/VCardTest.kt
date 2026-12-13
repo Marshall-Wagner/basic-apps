@@ -68,4 +68,50 @@ class VCardTest {
     fun escapeDoublesBackslashes() {
         assertEquals("a\\\\b", VCard.escape("a\\b"))
     }
+
+    // --- vCard 2.1 and other exporters' files ---
+
+    @Test
+    fun aBackslashBeforeAnNRoundTripsInsteadOfBecomingANewline() {
+        // "C:\new" exported as "C:\\new" used to import as "C:\" + newline + "ew".
+        val original = "C:\\new"
+        assertEquals(original, VCard.decode(VCard.escape(original)))
+    }
+
+    @Test
+    fun quotedPrintableIsDecodedInItsCharset() {
+        // 张三 as vCard 2.1 writes it: UTF-8 bytes in quoted-printable.
+        assertEquals("张三", String(VCard.quotedPrintable("=E5=BC=A0=E4=B8=89"), Charsets.UTF_8))
+        assertEquals("a=b", String(VCard.quotedPrintable("a=3Db"), Charsets.UTF_8))
+    }
+
+    @Test
+    fun aQuotedPrintableSoftLineBreakJoinsTheNextLine() {
+        val folded = "NOTE;ENCODING=QUOTED-PRINTABLE:first part=\nsecond part\nTEL:1"
+        assertEquals("NOTE;ENCODING=QUOTED-PRINTABLE:first partsecond part\nTEL:1", VCard.unfold(folded))
+    }
+
+    @Test
+    fun aGroupPrefixIsNotPartOfThePropertyName() {
+        // iCloud / macOS write "item1.TEL"; it used to match nothing and the number was dropped.
+        assertEquals("TEL", VCard.propertyName("item1.TEL;type=pref"))
+        assertEquals("EMAIL", VCard.propertyName("item2.EMAIL;type=INTERNET"))
+        assertEquals("TEL", VCard.propertyName("TEL;TYPE=CELL"))
+    }
+
+    @Test
+    fun bareAndListedTypeParametersGiveTheLabel() {
+        assertEquals("Home", VCard.labelFrom("TEL;HOME;VOICE", "Mobile"))       // vCard 2.1
+        assertEquals("Work", VCard.labelFrom("TEL;type=VOICE,WORK", "Mobile"))
+        assertEquals("Mobile", VCard.labelFrom("item1.TEL;type=pref", "Mobile")) // generic only
+        assertEquals("Home", VCard.labelFrom("EMAIL;type=INTERNET", "Home"))
+    }
+
+    @Test
+    fun nIsReadInTheOrderANameIsSaid() {
+        assertEquals("John Doe", VCard.displayNameFromN("Doe;John;;;"))
+        assertEquals("Dr. John Q Doe Jr.", VCard.displayNameFromN("Doe;John;Q;Dr.;Jr."))
+        // An escaped ";" inside a part doesn't split it.
+        assertEquals("A;B Doe", VCard.displayNameFromN("Doe;A\\;B;;;"))
+    }
 }

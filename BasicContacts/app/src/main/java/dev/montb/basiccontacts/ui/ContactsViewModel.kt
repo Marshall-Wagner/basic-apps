@@ -69,6 +69,7 @@ class ContactsViewModel(app: Application) : AndroidViewModel(app) {
         val rawId = repo.firstRawContactId(contactId)
         EditableContact(
             rawContactId = rawId,
+            original = d,
             displayName = d.displayName,
             phones = d.phones.ifEmpty { listOf(LabeledBlankPhone) },
             emails = d.emails,
@@ -95,26 +96,38 @@ class ContactsViewModel(app: Application) : AndroidViewModel(app) {
         ok
     }
 
+    /** The contact a "view contact" link points at, for opening it straight away. */
+    suspend fun summaryFor(uri: Uri): ContactSummary? = withContext(Dispatchers.IO) { repo.summaryFor(uri) }
+
+    // Import and export read and write a file the user picked, which can fail in ordinary ways (a
+    // cloud file that's offline, a permission revoked, a full card). Those used to escape the
+    // coroutine and crash the app; now they end in a message.
     fun importVcf(uri: Uri) {
         _transfer.value = TransferState.Running
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { VCard.import(getApplication(), uri, repo) }
+            val message = try {
+                val result = withContext(Dispatchers.IO) { VCard.import(getApplication(), uri, repo) }
+                "Imported ${result.imported} contacts" + if (result.failed > 0) " (${result.failed} failed)" else ""
+            } catch (e: Exception) {
+                "Couldn't read that file: ${e.message ?: e.javaClass.simpleName}"
+            }
             refresh()
-            _transfer.value = TransferState.Done(
-                "Imported ${result.imported} contacts" +
-                    if (result.failed > 0) " (${result.failed} failed)" else ""
-            )
+            _transfer.value = TransferState.Done(message)
         }
     }
 
     fun exportVcf(uri: Uri) {
         _transfer.value = TransferState.Running
         viewModelScope.launch {
-            val count = withContext(Dispatchers.IO) {
-                val details = repo.loadContacts().mapNotNull { repo.loadDetail(it.contactId) }
-                VCard.export(getApplication(), uri, details) { id -> repo.readPhotoBytes(id) }
+            val message = try {
+                val count = withContext(Dispatchers.IO) {
+                    VCard.export(getApplication(), uri, repo.loadAllDetails()) { id -> repo.readPhotoBytes(id) }
+                }
+                "Exported $count contacts"
+            } catch (e: Exception) {
+                "Couldn't write that file: ${e.message ?: e.javaClass.simpleName}"
             }
-            _transfer.value = TransferState.Done("Exported $count contacts")
+            _transfer.value = TransferState.Done(message)
         }
     }
 
