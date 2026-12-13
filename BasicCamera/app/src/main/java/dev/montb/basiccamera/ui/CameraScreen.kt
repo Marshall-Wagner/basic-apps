@@ -118,6 +118,7 @@ fun CameraScreen(
     startInVideo: Boolean,
     captureOutputUri: Uri?,
     secure: Boolean = false,
+    isVideoCaptureIntent: Boolean = false,
 ) {
     val context = LocalContext.current
     var hasCamera by remember { mutableStateOf(context.granted(Manifest.permission.CAMERA)) }
@@ -149,6 +150,7 @@ fun CameraScreen(
         captureOutputUri = captureOutputUri,
         audioGranted = hasAudio,
         secure = secure,
+        isVideoCaptureIntent = isVideoCaptureIntent,
     )
 }
 
@@ -160,6 +162,7 @@ private fun CameraContent(
     captureOutputUri: Uri?,
     audioGranted: Boolean,
     secure: Boolean,
+    isVideoCaptureIntent: Boolean,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -302,6 +305,21 @@ private fun CameraContent(
         }
     }
 
+    /**
+     * Run a CameraX call that throws IllegalStateException when the camera isn't bound yet (the
+     * volume shutter pressed right after launch) or the use case isn't enabled yet (right after
+     * switching photo/video). Uncaught, that crashed the app; now it is said and ignored.
+     */
+    fun <T> guardedValue(action: () -> T): T? = try {
+        action()
+    } catch (e: IllegalStateException) {
+        context.toast("Camera isn't ready yet")
+        null
+    }
+
+    // Declared after guardedValue: a local function can only call ones declared above it.
+    fun guarded(action: () -> Unit): Boolean = guardedValue { action() } != null
+
     fun capturePhoto() {
         if (capturing) return
         capturing = true
@@ -312,7 +330,7 @@ private fun CameraContent(
         // HEIC, or an EXIF-free re-encoded JPEG. A capture-intent shot instead falls through to
         // the standard path below, delivering a normal JPEG (with EXIF) as the caller expects.
         if (!isCaptureIntent) {
-            controller.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
+            if (!guarded { controller.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
                     val rotation = image.imageInfo.rotationDegrees
                     val bytes = image.toJpegBytes()
@@ -332,36 +350,60 @@ private fun CameraContent(
                     capturing = false
                     context.toast("Couldn't capture photo: ${exception.message}")
                 }
-            })
+            }) }) capturing = false
             return
         }
 
+        // The asking app's own file, when it gave one. The stream is ours to close once the save
+        // ends; CameraX doesn't, and a stream left open can leave the caller with an incomplete file.
+        var stream: java.io.OutputStream? = null
         val options = if (captureOutputUri != null) {
-            CaptureStore.streamOutput(context.contentResolver, captureOutputUri)
+            val opened = CaptureStore.streamOutput(context.contentResolver, captureOutputUri)
+            if (opened == null) {
+                capturing = false
+                context.toast("Couldn't write to the file the other app asked for")
+                return
+            }
+            stream = opened.second
+            opened.first
         } else {
             CaptureStore.imageOutput(context.contentResolver)
         }
-        controller.takePicture(options, executor, object : ImageCapture.OnImageSavedCallback {
+        val started = guarded { controller.takePicture(options, executor, object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(results: ImageCapture.OutputFileResults) {
+                runCatching { stream?.close() }
                 capturing = false
                 val saved = results.savedUri ?: captureOutputUri
                 if (isCaptureIntent) {
                     val act = context.findActivity() ?: return
-                    val data = if (captureOutputUri == null && saved != null) {
-                        Intent().setData(saved)
-                    } else null
-                    act.setResult(Activity.RESULT_OK, data)
-                    act.finish()
+                    if (captureOutputUri != null || saved == null) {
+                        act.setResult(Activity.RESULT_OK, null)
+                        act.finish()
+                        return
+                    }
+                    // No file was given: the standard reply is a small preview in the "data" extra
+                    // (and the photo's uri). Callers that read extras["data"] used to get null.
+                    scope.launch {
+                        val thumb = withContext(Dispatchers.IO) { CaptureStore.thumbnail(context, saved) }
+                        val data = Intent().setData(saved).apply { if (thumb != null) putExtra("data", thumb) }
+                        act.setResult(Activity.RESULT_OK, data)
+                        act.finish()
+                    }
                 } else {
                     refreshThumb(saved)
                 }
             }
 
             override fun onError(exception: ImageCaptureException) {
+                runCatching { stream?.close() }
                 capturing = false
                 context.toast("Couldn't save photo: ${exception.message}")
             }
-        })
+        }) }
+        if (!started) {
+            runCatching { stream?.close() }
+            capturing = false
+        }
     }
 
     fun toggleRecording() {
@@ -371,29 +413,59 @@ private fun CameraContent(
             recording = null
             return
         }
-        val options = CaptureStore.videoOutput(context.contentResolver)
+        // Another app asked for a video (ACTION_VIDEO_CAPTURE): write it where it said, if it did,
+        // and hand it back when done. It used to go to the gallery and never be returned.
+        val forCaller = isVideoCaptureIntent
+        val callerFile = if (forCaller && captureOutputUri != null) {
+            runCatching { context.contentResolver.openFileDescriptor(captureOutputUri, "w") }.getOrNull()
+                ?: run {
+                    context.toast("Couldn't write to the file the other app asked for")
+                    return
+                }
+        } else null
         val audio = if (audioGranted) AudioConfig.create(true) else AudioConfig.AUDIO_DISABLED
         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        recording = controller.startRecording(options, audio, executor) { event ->
-            if (event is VideoRecordEvent.Finalize) {
-                if (event.hasError()) {
-                    context.toast("Recording failed (code ${event.error})")
-                } else {
-                    val uri = event.outputResults.outputUri
-                    refreshThumb(uri)
-                    // Post-process off the main thread (guarded, keeps the original on failure):
-                    // Boost = peak-normalize + de-click (re-encode); otherwise a lossless de-click
-                    // that only trims the click off the tail and leaves the audio otherwise raw.
-                    if (audioGranted) {
-                        Thread {
-                            if (boostAudio) AudioBoost.process(context, uri)
-                            else AudioBoost.declick(context, uri)
-                        }.start()
-                    }
+        var started: Recording? = null
+        val onEvent = androidx.core.util.Consumer<VideoRecordEvent> { event ->
+            if (event !is VideoRecordEvent.Finalize) return@Consumer
+            runCatching { callerFile?.close() }
+            if (event.hasError()) {
+                context.toast("Recording failed (code ${event.error})")
+            } else if (forCaller) {
+                val act = context.findActivity()
+                val result = captureOutputUri ?: event.outputResults.outputUri
+                act?.setResult(Activity.RESULT_OK, Intent().setData(result))
+                act?.finish()
+            } else {
+                val uri = event.outputResults.outputUri
+                refreshThumb(uri)
+                // Post-process off the main thread (guarded, keeps the original on failure or if
+                // the app is killed meanwhile): Boost = peak-normalize + de-click (re-encode);
+                // otherwise a lossless de-click that only trims the click off the tail.
+                if (audioGranted) {
+                    Thread {
+                        if (boostAudio) AudioBoost.process(context, uri)
+                        else AudioBoost.declick(context, uri)
+                    }.start()
                 }
-                recording = null
+            }
+            // Only if it is still this recording. Stop-then-start quickly delivers the first clip's
+            // Finalize after the second has begun; clearing unconditionally made the screen think
+            // nothing was recording, and the next press crashed starting a second recording.
+            if (recording === started) recording = null
+        }
+        started = guardedValue {
+            if (callerFile != null) {
+                controller.startRecording(
+                    androidx.camera.video.FileDescriptorOutputOptions.Builder(callerFile).build(),
+                    audio, executor, onEvent
+                )
+            } else {
+                controller.startRecording(CaptureStore.videoOutput(context.contentResolver), audio, executor, onEvent)
             }
         }
+        if (started == null) runCatching { callerFile?.close() }
+        recording = started
     }
 
     // Volume-rocker shutter: while this screen is up, either volume key fires the shutter (a

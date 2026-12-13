@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.IntentCompat
+import dev.montb.basiccamera.media.SafeRewrite
 import dev.montb.basiccamera.ui.CameraScreen
 
 /**
@@ -32,6 +33,12 @@ class CameraActivity : ComponentActivity() {
             action == MediaStore.ACTION_IMAGE_CAPTURE_SECURE
         val startInVideo = action == MediaStore.ACTION_VIDEO_CAPTURE ||
             action == MediaStore.INTENT_ACTION_VIDEO_CAMERA
+        // Another app wants a video back (not just the camera opened in video mode).
+        val isVideoCaptureIntent = action == MediaStore.ACTION_VIDEO_CAPTURE
+
+        // A recording whose post-processing was cut off mid-write (the app killed) gets its
+        // original back. Off the main thread: it can mean copying a large file.
+        Thread { SafeRewrite.recover(applicationContext) }.start()
         // Secure launch = fired from the lock screen. We show over the keyguard and wake
         // the screen, but deliberately do NOT dismiss the lock, so the rest of the phone
         // stays protected (the camera UI also hides existing gallery shots in this mode).
@@ -51,6 +58,7 @@ class CameraActivity : ComponentActivity() {
                 startInVideo = startInVideo,
                 captureOutputUri = captureOutputUri,
                 secure = isSecure,
+                isVideoCaptureIntent = isVideoCaptureIntent,
             )
         }
     }

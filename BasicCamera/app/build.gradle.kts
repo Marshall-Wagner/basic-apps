@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
@@ -15,8 +14,8 @@ android {
         // ROG Phone 6 is Android 14, so this loses nothing on the target device.
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.3"
+        versionCode = 4
+        versionName = "1.0.4"
 
         // ROG Phone 6 is arm64 only.
         ndk { abiFilters += "arm64-v8a" }
@@ -37,9 +36,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+    // AGP 9 compiles Kotlin itself (no kotlin-android plugin), and the Kotlin JVM target
+    // follows targetCompatibility above, so there is no separate kotlinOptions block.
     buildFeatures {
         compose = true
     }

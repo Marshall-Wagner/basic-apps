@@ -65,33 +65,27 @@ object CaptureStore {
             ?: error("Couldn't decode captured image")
         val temp = File.createTempFile("heic_", ".heic", context.cacheDir)
         try {
-            HeifWriter.Builder(
+            // Closed and recycled however encoding ends: a timeout in stop() used to skip both,
+            // leaking a hardware HEVC encoder (later HEIC saves and recordings then failed).
+            val writer = HeifWriter.Builder(
                 temp.absolutePath, bitmap.width, bitmap.height, HeifWriter.INPUT_MODE_BITMAP
             )
                 .setQuality(quality)
                 .setMaxImages(1)
                 .setRotation(((rotationDegrees % 360) + 360) % 360)
                 .build()
-                .apply {
-                    start()
-                    addBitmap(bitmap)
-                    stop(/* timeoutMs = */ 10_000)
-                    close()
-                }
-            bitmap.recycle()
-
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "IMG_${stamp()}.heic")
-                put(MediaStore.MediaColumns.MIME_TYPE, "image/heic")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, FOLDER)
+            try {
+                writer.start()
+                writer.addBitmap(bitmap)
+                writer.stop(/* timeoutMs = */ 10_000)
+            } finally {
+                writer.close()
             }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: error("MediaStore insert failed")
-            resolver.openOutputStream(uri)?.use { out -> temp.inputStream().use { it.copyTo(out) } }
-                ?: error("Couldn't open output stream for $uri")
-            uri
+            publish(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "IMG_${stamp()}.heic", "image/heic") { out ->
+                temp.inputStream().use { it.copyTo(out) }
+            } ?: error("Couldn't save to the gallery")
         } finally {
+            bitmap.recycle()
             temp.delete()
         }
     }.getOrNull()
@@ -121,29 +115,54 @@ object CaptureStore {
             }
         }
 
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "IMG_${stamp()}.jpg")
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, FOLDER)
+        try {
+            publish(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "IMG_${stamp()}.jpg", "image/jpeg") { out ->
+                // compress() reports failure by returning false; that used to be ignored, leaving
+                // an empty "photo" in the gallery.
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) error("JPEG encode failed")
+            } ?: error("Couldn't save to the gallery")
+        } finally {
+            bitmap.recycle()
         }
-        val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: error("MediaStore insert failed")
-        resolver.openOutputStream(uri)?.use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
-        } ?: error("Couldn't open output stream for $uri")
-        bitmap.recycle()
-        uri
     }.getOrNull()
+
+    /**
+     * Write a new gallery item without ever leaving a broken one: it is created hidden
+     * (IS_PENDING), written, then revealed; if anything fails it is deleted. Items used to be
+     * visible from the moment they were created, so a failed or half-done save left a 0-byte or
+     * truncated photo that galleries (and this app's preview button) showed as the newest shot.
+     */
+    private fun publish(
+        context: Context, collection: Uri, name: String, mime: String, write: (java.io.OutputStream) -> Unit
+    ): Uri? {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, FOLDER)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use(write) ?: error("Couldn't open output stream for $uri")
+            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            uri
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        }
+    }
 
     /**
      * Output options that write straight to a caller-supplied URI, used when another app
      * launches us with ACTION_IMAGE_CAPTURE + EXTRA_OUTPUT and wants the file in its place.
      */
-    fun streamOutput(resolver: ContentResolver, target: Uri): ImageCapture.OutputFileOptions {
-        val out = resolver.openOutputStream(target)
-            ?: error("Can't open output stream for $target")
-        return ImageCapture.OutputFileOptions.Builder(out).build()
+    /** The options and the open stream (the caller closes it once the save has finished; CameraX
+     *  doesn't), or null when the caller's [target] can't be written: a missing write grant or a
+     *  provider refusing, which used to crash the app on the shutter. */
+    fun streamOutput(resolver: ContentResolver, target: Uri): Pair<ImageCapture.OutputFileOptions, java.io.OutputStream>? {
+        val out = runCatching { resolver.openOutputStream(target) }.getOrNull() ?: return null
+        return ImageCapture.OutputFileOptions.Builder(out).build() to out
     }
 
     /** Output options for a video clip saved into the gallery. */
