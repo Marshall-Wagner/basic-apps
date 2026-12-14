@@ -185,8 +185,9 @@ class ThreadPagingSourceTest {
 
     // --- where a reload starts ---
 
-    private fun stateAt(anchor: Int?, loaded: List<MessageEntity>) = PagingState(
-        pages = listOf(LoadResult.Page(loaded, prevKey = null, nextKey = null)),
+    // The key type is spelled out: with both keys null, Kotlin can't work out that it is Cursor.
+    private fun stateAt(anchor: Int?, loaded: List<MessageEntity>): PagingState<Cursor, MessageEntity> = PagingState(
+        pages = listOf(LoadResult.Page<Cursor, MessageEntity>(loaded, prevKey = null, nextKey = null)),
         anchorPosition = anchor,
         config = PagingConfig(pageSize = 50, enablePlaceholders = false),
         leadingPlaceholderCount = 0
